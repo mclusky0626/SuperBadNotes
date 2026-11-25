@@ -1270,6 +1270,8 @@ nonisolated enum SelfTest {
         r.check("빈 페이지 사진을 알아챔", blank.map(PageView.looksBlank) == true && paper.map(PageView.looksBlank) == false)
     }
 
+    @MainActor private final class NSObjectTextDelegate: NSObject, UITextViewDelegate {}
+
     /// 유리 메모지·유리 글자·유리펜이 가득한 페이지도 넘기기 사진이 검게 나오지 않는지
     private static func glassPageImageTest(_ r: Results) async {
         let blank = await MainActor.run { () -> Bool? in
@@ -1288,6 +1290,19 @@ nonisolated enum SelfTest {
             let view = PageView(index: 0, page: pdfPage, size: size, ink: PageInk(drawing: PKDrawing(strokes: [stroke])),
                                 documentLock: ReadWriteLock())
             view.setElements([big, glyph], image: { _ in nil })
+            if let element = view.elementView(glyph.id) {
+                let delegate = NSObjectTextDelegate()
+                let input = element.beginEditing(delegate: delegate, renderScale: 1)
+                let host = element.subviews.compactMap { $0 as? GlassShapeHost }.first
+                r.check("유리 글자: 글자 입력기 아래 실제 글리프 재질 표시", host?.isHidden == false &&
+                        (input.typingAttributes[.foregroundColor] as? UIColor)?.cgColor.alpha == 0)
+                glyph.text += " 한글"
+                element.resizeForEditing(glyph)
+                r.check("유리 글자: 입력 중 바뀐 글자 윤곽에 맞춰 프레임 확장", (host?.frame.width ?? 0) > 200)
+                element.animateGlassTap()
+                r.check("유리 글자: 탭 반응과 동작 줄이기", (element.layer.animation(forKey: "glassTap") != nil) == !UIAccessibility.isReduceMotionEnabled)
+                element.endEditing()
+            }
             view.updateGlassInk()
             return view.image(pointScale: 2).map(PageView.looksBlank)
         }

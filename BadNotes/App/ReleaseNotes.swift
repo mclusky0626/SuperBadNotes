@@ -12,6 +12,12 @@ struct AppRelease: Identifiable {
     var id: String { version }
 
     static let history = [
+        AppRelease(version: "1.5.3", changes: [
+            Change(icon: "slider.horizontal.3", title: "Liquid Glass 세부 설정",
+                   detail: "유리펜, 메모지·상자, 글자마다 색수차와 가장자리 굴절을 조절해요."),
+            Change(icon: "character.textbox", title: "입력 중에도 보이는 유리 글자",
+                   detail: "글자를 고치는 동안에도 글자 획에 유리가 비치고, 유리 메모지와 글상자를 누르면 가볍게 튕겨요.")
+        ]),
         AppRelease(version: "1.5.2.1", changes: [
             Change(icon: "clock.arrow.circlepath", title: "변경 기록과 업데이트 안내",
                    detail: "설정에서 이전 버전의 변경 기록을 확인하고, 업데이트 안내 자동 표시를 켜거나 끌 수 있어요.")

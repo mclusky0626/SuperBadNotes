@@ -993,6 +993,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
                 let box = lassoPoints.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
                 if box.width < 8, box.height < 8, let point = lassoPoints.first,
                    let hit = elements.hit(point, page: pageView.index) {
+                    pageView.elementView(hit.id)?.animateGlassTap()
                     elements.select(hit.id, page: pageView.index)
                 } else {
                     finishLasso(on: pageView)
@@ -1257,6 +1258,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         // 방금 펜슬 터치로 입력을 끝낸 그 탭이면 아무것도 안 함
         if CACurrentMediaTime() - editingEndedAt < 0.6 { return }
         if let hit = elements.hit(point, page: pageView.index) {
+            pageView.elementView(hit.id)?.animateGlassTap()
             clearSelection()
             if elements.selected?.id == hit.id, hit.hasText {
                 elements.beginEditing()

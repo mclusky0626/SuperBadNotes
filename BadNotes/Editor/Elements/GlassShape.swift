@@ -7,6 +7,7 @@ struct GlassMark {
     var frame: CGRect
     let tint: Color
     let strength: Double
+    var clear = true
 
     init?(outline: CGPath, tint: UIColor, strength: Double) {
         let box = outline.boundingBoxOfPath
@@ -38,19 +39,61 @@ struct GlassMarks: View {
     let marks: [GlassMark]
     let frame: CGRect
 
+    var placement: GlassPlacement? = nil
+    var surface: GlassSurface = .pen
+    var previewBackdrop: UIImage? = nil
+    @State private var backdrop: UIImage?
+
+    private struct Capture: Equatable {
+        var rect: CGRect
+        var content: Int
+        var ink: Int
+        var enabled: Bool
+    }
+
     var body: some View {
+        let tuning = GlassPreferences.shared[surface]
+        let origin = placement?.owner == nil ? CGPoint.zero : placement?.rect.origin ?? .zero
+        let region = placement.map { $0.owner == nil ? $0.scene.bounds : $0.rect.insetBy(dx: -32, dy: -32) } ?? frame
+        let capture = Capture(rect: region, content: placement?.scene.contentRevision ?? 0,
+                              ink: surface == .pen ? placement?.scene.inkRevision ?? 0 : 0,
+                              enabled: tuning.dispersion > 0 || tuning.bend > 0)
         GlassEffectContainer(spacing: 0) {
             ZStack(alignment: .topLeading) {
                 Color.clear
                 ForEach(marks.indices, id: \.self) { index in
                     let mark = marks[index]
-                    let material = Glass.clear.tint(mark.tint.opacity(mark.strength))
-                    Color.clear
-                        .frame(width: mark.frame.width, height: mark.frame.height)
-                        .glassEffect(material, in: PathShape(outline: mark.path))
-                        .offset(x: mark.frame.minX - frame.minX, y: mark.frame.minY - frame.minY)
+                    let shape = PathShape(outline: mark.path)
+                    let material = (mark.clear ? Glass.clear : Glass.regular).tint(mark.tint.opacity(mark.strength))
+                    ZStack {
+                        Color.clear.glassEffect(material, in: shape)
+                        if let backdrop = previewBackdrop ?? backdrop, capture.enabled {
+                            let radius: CGFloat = surface == .panel ? 11 : min(6, max(1.5, mark.frame.height / 8))
+                            shape.fill(.white).layerEffect(ShaderLibrary.glassRim(
+                                .image(Image(uiImage: backdrop)),
+                                .float4(Float(mark.frame.minX + origin.x - region.minX),
+                                        Float(mark.frame.minY + origin.y - region.minY),
+                                        Float(region.width), Float(region.height)),
+                                .float2(Float(mark.frame.width), Float(mark.frame.height)),
+                                .float(Float(tuning.dispersion)), .float(Float(tuning.bend)), .float(Float(radius))
+                            ), maxSampleOffset: CGSize(width: radius, height: radius))
+                        }
+                        if surface == .glyph {
+                            shape.fill(mark.tint.opacity(0.12 + 0.18 * mark.strength))
+                            shape.stroke(mark.tint.opacity(0.42), lineWidth: 0.45)
+                        }
+                    }
+                    .frame(width: mark.frame.width, height: mark.frame.height)
+                    .offset(x: mark.frame.minX - frame.minX, y: mark.frame.minY - frame.minY)
                 }
             }
+        }
+        .task(id: capture) {
+            guard let placement, capture.enabled else { backdrop = nil; return }
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled else { return }
+            let image = await placement.scene.capture(region, owner: placement.owner, glyph: surface == .glyph)
+            if !Task.isCancelled { backdrop = image }
         }
         .frame(width: frame.width, height: frame.height, alignment: .topLeading)
         .environment(\.layoutDirection, .leftToRight)
@@ -62,9 +105,14 @@ struct GlassMarks: View {
 final class GlassShapeHost: UIView {
     private let content: UIView & UIContentView
 
-    init(marks: [GlassMark]) {
+    private let placement: GlassPlacement?
+    private let surface: GlassSurface
+
+    init(marks: [GlassMark], placement: GlassPlacement? = nil, surface: GlassSurface = .pen) {
+        self.placement = placement
+        self.surface = surface
         let frame = marks.reduce(CGRect.null) { $0.union($1.frame) }
-        content = Self.configuration(marks, frame: frame).makeContentView()
+        content = Self.configuration(marks, frame: frame, placement: placement, surface: surface).makeContentView()
         super.init(frame: frame)
         isUserInteractionEnabled = false
         backgroundColor = .clear
@@ -78,11 +126,11 @@ final class GlassShapeHost: UIView {
 
     func update(_ marks: [GlassMark]) {
         frame = marks.reduce(CGRect.null) { $0.union($1.frame) }
-        content.configuration = Self.configuration(marks, frame: frame)
+        content.configuration = Self.configuration(marks, frame: frame, placement: placement, surface: surface)
     }
 
-    private static func configuration(_ marks: [GlassMark], frame: CGRect) -> some UIContentConfiguration {
-        UIHostingConfiguration { GlassMarks(marks: marks, frame: frame) }
+    private static func configuration(_ marks: [GlassMark], frame: CGRect, placement: GlassPlacement?, surface: GlassSurface) -> some UIContentConfiguration {
+        UIHostingConfiguration { GlassMarks(marks: marks, frame: frame, placement: placement, surface: surface) }
             .margins(.all, 0)
     }
 }

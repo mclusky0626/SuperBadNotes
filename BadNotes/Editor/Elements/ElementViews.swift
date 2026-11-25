@@ -33,13 +33,15 @@ final class ElementView: UIView {
     private var image: CGImage?
     /// 사진 요소의 사진 (페이지를 화면 밖에서 그릴 때 씀)
     var picture: CGImage? { image }
-    private var glass: UIVisualEffectView?
+    private var glass: GlassShapeHost?
+    private let placement: GlassPlacement?
     /// 유리 글자: 글자 모양으로 오려 낸 진짜 유리
     private var glyphGlass: GlassShapeHost?
     private var tiles: TiledView?
     private(set) var textView: UITextView?
 
-    init(element: PageElement, image: CGImage?) {
+    init(element: PageElement, image: CGImage?, scene: GlassScene? = nil) {
+        placement = scene.map { GlassPlacement($0, owner: element.id, rect: element.frame) }
         self.element = element
         self.image = image
         super.init(frame: element.frame)
@@ -59,6 +61,7 @@ final class ElementView: UIView {
         element = new
         image = newImage
         frame = new.frame
+        placement?.rect = frame
         var moved = old
         moved.frame = new.frame
         if moved == new && old.frame.size == new.frame.size && !imageChanged {
@@ -69,7 +72,7 @@ final class ElementView: UIView {
     }
 
     private func resetPreview() {
-        glass?.frame = bounds
+        updatePanel()
         tiles?.transform = .identity
         tiles?.frame = bounds
     }
@@ -77,7 +80,8 @@ final class ElementView: UIView {
     /// 끄는 동안: 크기만 바꿔 보여 줌 (타일은 손 뗄 때 다시 그림)
     func preview(frame newFrame: CGRect) {
         frame = newFrame
-        glass?.frame = bounds
+        placement?.rect = frame
+        updatePanel()
         if let tiles {
             if element.kind == .image {
                 // 사진은 비율 그대로 늘려 보여 줌
@@ -92,28 +96,41 @@ final class ElementView: UIView {
         }
     }
 
+    private func updatePanel(force: Bool = false) {
+        if !force, let glass, glass.frame == bounds.insetBy(dx: -1, dy: -1).integral { return }
+        guard element.usesGlass, var mark = GlassMark(
+            outline: UIBezierPath(roundedRect: bounds, cornerRadius: element.cornerRadius).cgPath,
+            tint: element.fillColor.uiColor, strength: element.glassTint * element.fillColor.a)
+        else {
+            glass?.removeFromSuperview()
+            glass = nil
+            return
+        }
+        mark.clear = element.glassClear
+        if let glass { glass.update([mark]) }
+        else {
+            let panel = GlassShapeHost(marks: [mark], placement: placement, surface: .panel)
+            insertSubview(panel, at: 0)
+            glass = panel
+        }
+    }
+
+    func animateGlassTap() {
+        guard element.usesGlass || element.glassText, !UIAccessibility.isReduceMotionEnabled else { return }
+        let pulse = CAKeyframeAnimation(keyPath: "transform.scale")
+        pulse.values = [1, 0.975, 1.012, 1]
+        pulse.keyTimes = [0, 0.22, 0.64, 1]
+        pulse.duration = 0.36
+        pulse.calculationMode = .cubic
+        layer.add(pulse, forKey: "glassTap")
+    }
+
     private func rebuild() {
         tiles?.removeFromSuperview()
         tiles = nil
         let size = element.frame.size
 
-        if element.usesGlass {
-            // 메모지: 맑은 유리에 색을 살짝 → 종이 줄이 비쳐 보이는 유리판. 텍스트 상자: 뿌연 유리
-            let effect = UIGlassEffect(style: element.glassClear ? .clear : .regular)
-            if element.fillColor.a > 0.01, element.glassTint > 0.01 {
-                effect.tintColor = element.fillColor.uiColor.withAlphaComponent(min(0.9, element.glassTint))
-            }
-            let view = glass ?? UIVisualEffectView(effect: effect)
-            view.effect = effect
-            view.frame = bounds
-            view.isUserInteractionEnabled = false
-            view.cornerConfiguration = .corners(radius: .fixed(element.cornerRadius))
-            if glass == nil { insertSubview(view, at: 0) }
-            glass = view
-        } else {
-            glass?.removeFromSuperview()
-            glass = nil
-        }
+        updatePanel(force: true)
 
         // 종이 메모지는 종이처럼 살짝 뜬 그림자
         if element.kind == .sticky && !element.usesGlass {
@@ -132,19 +149,33 @@ final class ElementView: UIView {
         guard size.width >= 1, size.height >= 1 else { return }
         let view = TiledView(frame: CGRect(origin: .zero, size: size),
                              renderer: ElementTileRenderer(element: element, image: image))
-        view.isHidden = textView != nil
+        view.isHidden = textView != nil && !element.glassText
         addSubview(view)
         tiles = view
-        if element.glassText, element.hasText {
-            let inner = bounds.insetBy(dx: element.padding.width, dy: element.padding.height)
-            let outline = GlyphOutline.path(text: element.text, attributes: ElementRenderer.attributes(element), in: inner)
-            if let mark = GlassMark(outline: outline, tint: element.textColor.uiColor, strength: element.glassTextStrength) {
-                let host = GlassShapeHost(marks: [mark])
-                host.isHidden = textView != nil
-                addSubview(host)
-                glyphGlass = host
-            }
+        updateGlyphs()
+    }
+
+    private func updateGlyphs() {
+        let inner = bounds.insetBy(dx: element.padding.width, dy: element.padding.height)
+        guard element.glassText, element.hasText, !element.text.isEmpty,
+              let mark = GlassMark(outline: GlyphOutline.path(text: element.text, attributes: ElementRenderer.attributes(element), in: inner),
+                                   tint: element.textColor.uiColor, strength: element.glassTextStrength) else {
+            glyphGlass?.removeFromSuperview()
+            glyphGlass = nil
+            return
         }
+        if let glyphGlass { glyphGlass.update([mark]) }
+        else {
+            let host = GlassShapeHost(marks: [mark], placement: placement, surface: .glyph)
+            if let textView { insertSubview(host, belowSubview: textView) } else { addSubview(host) }
+            glyphGlass = host
+        }
+    }
+
+    private var editingAttributes: [NSAttributedString.Key: Any] {
+        var attributes = ElementRenderer.attributes(element)
+        if element.glassText { attributes[.foregroundColor] = UIColor.clear }
+        return attributes
     }
 
     // MARK: 글자 고치기
@@ -160,8 +191,8 @@ final class ElementView: UIView {
         view.font = ElementRenderer.font(element)
         view.textColor = element.textColor.uiColor.withAlphaComponent(1)
         view.textAlignment = [.left, .center, .right][min(max(element.alignment, 0), 2)]
-        view.typingAttributes = ElementRenderer.attributes(element)
-        view.text = element.text
+        view.attributedText = NSAttributedString(string: element.text, attributes: editingAttributes)
+        view.typingAttributes = editingAttributes
         view.tintColor = .systemBlue
         view.keyboardDismissMode = .none
         view.autocorrectionType = .default
@@ -169,8 +200,7 @@ final class ElementView: UIView {
         view.overrideUserInterfaceStyle = .light
         addSubview(view)
         textView = view
-        tiles?.isHidden = true
-        glyphGlass?.isHidden = true
+        tiles?.isHidden = !element.glassText
         isUserInteractionEnabled = true
         setRenderScale(renderScale)
         return view
@@ -203,12 +233,12 @@ final class ElementView: UIView {
         element = new
         element.text = typed
         frame = new.frame
+        placement?.rect = frame
         let editingView = textView
         textView = nil
         rebuild()
         textView = editingView
-        tiles?.isHidden = true
-        glyphGlass?.isHidden = true
+        tiles?.isHidden = !element.glassText
         if let editingView {
             editingView.frame = bounds
             bringSubviewToFront(editingView)
@@ -217,10 +247,11 @@ final class ElementView: UIView {
             editingView.font = ElementRenderer.font(new)
             editingView.textColor = new.textColor.uiColor.withAlphaComponent(1)
             editingView.textAlignment = [.left, .center, .right][min(max(new.alignment, 0), 2)]
-            editingView.typingAttributes = ElementRenderer.attributes(new)
+            editingView.typingAttributes = editingAttributes
             let selection = editingView.selectedRange
-            editingView.attributedText = NSAttributedString(string: typed, attributes: ElementRenderer.attributes(new))
+            editingView.attributedText = NSAttributedString(string: typed, attributes: editingAttributes)
             editingView.selectedRange = selection
+            editingView.typingAttributes = editingAttributes
         }
     }
 
@@ -228,8 +259,10 @@ final class ElementView: UIView {
     func resizeForEditing(_ new: PageElement) {
         element = new
         frame = new.frame
-        glass?.frame = bounds
+        placement?.rect = frame
+        updatePanel()
         textView?.frame = bounds
+        updateGlyphs()
     }
 }
 

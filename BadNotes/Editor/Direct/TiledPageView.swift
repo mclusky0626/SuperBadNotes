@@ -172,9 +172,11 @@ final class PageView: UIView {
     private let elementLayer = UIView()
     private(set) var elementViews: [UUID: ElementView] = [:]
     let selectionFrame = SelectionFrameView()
+    private let glassPlacement: GlassPlacement
     private var glassView: GlassShapeHost?
     private var glassMarks: [StrokeKey: GlassMark] = [:]
     private var glassKeys: [StrokeKey] = []
+    private var backdropInkKeys: [StrokeKey] = []
     private var transientGlass: [GlassMark] = []
     private let showsInk: Bool
 
@@ -190,6 +192,7 @@ final class PageView: UIView {
         let inkRenderer = InkTileRenderer(ink: ink)
         backgroundRenderer = background
         self.inkRenderer = inkRenderer
+        glassPlacement = GlassPlacement(GlassScene(bounds: rect, paper: background, ink: inkRenderer), rect: rect)
         pdfTiles = TiledView(frame: rect, renderer: background)
         inkTiles = TiledView(frame: rect, renderer: inkRenderer)
         super.init(frame: rect)
@@ -272,6 +275,12 @@ final class PageView: UIView {
 
     /// 문서의 요소 목록에 맞춰 뷰를 더하고·빼고·고침 (순서 = 목록 순서, 뒤가 위)
     func setElements(_ elements: [PageElement], image: @escaping (String) -> CGImage?, animated: Bool = false) {
+        let scene = glassPlacement.scene
+        let items = elements.map { GlassSceneItem(element: $0, picture: $0.imageID.flatMap(image)) }
+        if !scene.items.elementsEqual(items, by: { $0.element == $1.element && $0.picture === $1.picture }) {
+            scene.items = items
+            scene.contentRevision += 1
+        }
         let ids = Set(elements.map(\.id))
         for (id, view) in elementViews where !ids.contains(id) {
             elementViews[id] = nil
@@ -291,7 +300,7 @@ final class PageView: UIView {
                 if view.textView == nil { view.apply(element, image: picture) }
                 elementLayer.bringSubviewToFront(view)
             } else {
-                let view = ElementView(element: element, image: picture)
+                let view = ElementView(element: element, image: picture, scene: scene)
                 elementLayer.addSubview(view)
                 elementViews[element.id] = view
                 if animated {
@@ -314,7 +323,15 @@ final class PageView: UIView {
     }
 
     func updateGlassInk() {
-        let strokes = ink.renderSnapshot().strokes.filter { $0.glassStrength != nil }
+        let visible = ink.renderSnapshot().strokes
+        let strokes = visible.filter { $0.glassStrength != nil }
+        if !strokes.isEmpty {
+            let sourceKeys = visible.compactMap { $0.glassStrength == nil ? $0.key : nil }
+            if sourceKeys != backdropInkKeys {
+                backdropInkKeys = sourceKeys
+                glassPlacement.scene.inkRevision += 1
+            }
+        } else { backdropInkKeys = [] }
         let keys = strokes.map(\.key)
         guard keys != glassKeys else { return }
         var next: [StrokeKey: GlassMark] = [:]
@@ -340,7 +357,7 @@ final class PageView: UIView {
         } else if let glassView {
             glassView.update(marks)
         } else {
-            let view = GlassShapeHost(marks: marks)
+            let view = GlassShapeHost(marks: marks, placement: glassPlacement)
             if selectionFrame.superview != nil { insertSubview(view, belowSubview: selectionFrame) }
             else { addSubview(view) }
             glassView = view

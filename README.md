@@ -62,6 +62,9 @@
 - 사진은 긴 변 2400px 안으로 줄여서 JPEG(투명하면 PNG)로 넣음. 같은 사진은 한 번만 들어감 (내용 해시)
 
 ## Liquid Glass 펜 · 유리 글자 (`Storage/GlassInk.swift`)
+
+- 설정 › 모양 › Liquid Glass 세부 설정에서 유리펜, 메모지·상자, 글자 각각의 색수차와 가장자리 추가 굴절을 1% 단위로 조절한다. 편집기 표시 설정은 이 iPad에 저장되고 기존 노트에도 적용된다.
+- 글자를 입력하는 동안에도 글자 윤곽에 유리를 표시한다. 유리 상자를 누르면 짧게 튕기며 시스템의 동작 줄이기 설정을 따른다.
 - 화면에서는 펜 획과 글리프의 윤곽에 SwiftUI의 `glassEffect(_:in:)`를 적용한다. 같은 페이지의 유리펜 획은 `GlassEffectContainer`에서 함께 그린다. [Apple 공식 문서](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views)
 - 부분 지우개는 한 번에 들어온 입력 점들을 연결해 획의 마스크를 갱신한다. 획의 원래 윤곽과 필압을 보존하고 지운 자리에 종이와 사진이 드러난다. [iPad 시뮬레이터에서 지우기 전과 다시 열었을 때 비교](docs/screenshots/liquid-glass-eraser.png)
 - PDF 파일(다른 앱용 모양)에는 진짜 유리를 넣을 수 없어서 비슷한 그림으로 구움: 비치는 색 몸통 + 반사광 + 그늘 + 빛 테두리

@@ -498,6 +498,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
             return
         }
         if let hit = elements.hit(point, page: pageView.index) {
+            pageView.elementView(hit.id)?.animateGlassTap()
             if elements.selected?.id == hit.id, hit.hasText {
                 elements.beginEditing()
             } else {

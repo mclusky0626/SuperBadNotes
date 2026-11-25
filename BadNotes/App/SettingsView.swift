@@ -72,6 +72,7 @@ struct SettingsView: View {
                 }
 
                 Section("모양") {
+                    NavigationLink("Liquid Glass 세부 설정") { GlassOpticsSettings() }
                     Button("테마 바꾸기…", action: openTheme)
                 }
 
