@@ -67,6 +67,10 @@ final class AppSettings {
         didSet { UserDefaults.standard.set(twoUpLandscape, forKey: Keys.twoUpLandscape) }
     }
 
+    var glassTilt: Bool {
+        didSet { UserDefaults.standard.set(glassTilt, forKey: Keys.glassTilt) }
+    }
+
     /// 새 버전의 변경 사항을 시작할 때 표시
     var showUpdateNotes: Bool {
         didSet { UserDefaults.standard.set(showUpdateNotes, forKey: Keys.showUpdateNotes) }
@@ -83,6 +87,7 @@ final class AppSettings {
     }
 
     private enum Keys {
+        static let glassTilt = "glassTilt"
         static let showUpdateNotes = "showUpdateNotes"
         static let zoomLocked = "zoomLocked"
         static let newFormat = "newFormat"
@@ -96,6 +101,7 @@ final class AppSettings {
 
     private init() {
         let defaults = UserDefaults.standard
+        glassTilt = defaults.object(forKey: Keys.glassTilt) as? Bool ?? true
         showUpdateNotes = defaults.object(forKey: Keys.showUpdateNotes) as? Bool ?? true
         editMode = EditMode(rawValue: defaults.string(forKey: Keys.editMode) ?? "") ?? .direct
         fingerDrawing = defaults.bool(forKey: Keys.fingerDrawing)

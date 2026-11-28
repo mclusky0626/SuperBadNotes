@@ -238,6 +238,9 @@ final class PageView: UIView {
                 cg.saveGState()
                 ElementRenderer.drawBackground(e, in: cg, rect: e.frame, live: false)
                 ElementRenderer.drawContent(e, image: view.picture, in: cg, rect: e.frame, forPDF: true)
+                if let drawing = e.memoDrawing {
+                    ElementRenderer.drawMemoInk(drawing, at: e.frame.origin, in: cg)
+                }
                 cg.restoreGState()
             }
             if showsInk { inkRenderer.draw(in: cg, record: false, glass: true) }
@@ -314,6 +317,11 @@ final class PageView: UIView {
                 }
             }
         }
+    }
+
+    func loadVisibleCardPreviews() {
+        guard !isHidden else { return }
+        for view in elementViews.values { view.loadPreviewIfVisible() }
     }
 
     func elementView(_ id: UUID) -> ElementView? { elementViews[id] }

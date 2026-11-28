@@ -46,6 +46,8 @@ nonisolated enum SelfTest {
             .appendingPathComponent("bn-selftest-\(UUID().uuidString)", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try noteAnalysisTests(root: root, results)
+            try await noteCardTests(root: root, results)
             try engineTests(root: root, results)
             try migrationTests(root: root, results)
             journalTests(root: root, results)
@@ -69,6 +71,128 @@ nonisolated enum SelfTest {
         }
         try? FileManager.default.removeItem(at: root)
         print("[SELFTEST] DONE passed=\(results.passed) failed=\(results.failed)")
+    }
+
+    private static func noteAnalysisTests(root: URL, _ r: Results) throws {
+        let url = root.appendingPathComponent("분석.badnote")
+        let paper = PaperSpec(template: .blank, tone: .white, size: .a4Portrait)
+        try PaperRenderer.notebookPDF(name: "과학 노트", cover: .navy, paper: paper).write(to: url)
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 800, height: 225), format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 800, height: 225))
+            ("MITOCHONDRIA 247" as NSString).draw(at: CGPoint(x: 38, y: 74),
+                withAttributes: [.font: UIFont.monospacedSystemFont(ofSize: 59, weight: .bold),
+                                 .foregroundColor: UIColor.black])
+        }
+        guard let png = picture.pngData(), let image = ElementImages.prepare(png) else {
+            throw TestError(description: "OCR 검증 이미지")
+        }
+        var photo = PageElement(kind: .image, x: 44, y: 300, width: 360, height: 110)
+        photo.imageID = image.id
+        var memo = PageElement(kind: .sticky, x: 52, y: 50, width: 190, height: 160)
+        memo.text = "세포 호흡과 에너지"
+        memo.memoDrawing = PKDrawing(strokes: [
+            line(.monoline, .black, CGPoint(x: 20, y: 50), CGPoint(x: 40, y: 75), width: 4)
+        ])
+        var widget = PageElement(kind: .widget, x: 260, y: 90, width: 180, height: 120)
+        widget.widget = NoteWidget(kind: .checklist, title: "복습", entries: [.init(text: "ATP 생성 과정을 확인", checked: true)])
+        _ = try PDFInkWriter.apply(content: [1: PageContent(drawing: PKDrawing(), elements: [memo, photo, widget])],
+                                   images: [image.id: image.data], to: url)
+
+        let pages = try NoteAnalysisScan.read(url) { _, _ in }
+        r.check("노트 분석: 표지와 본문을 분리하고 요소 종류와 메모지 획 수를 확인",
+                pages.count == 2 && pages.first?.isCover == true && pages.last?.memoCount == 1
+                    && pages.last?.imageCount == 1 && pages.last?.widgetCount == 1 && pages.last?.inkCount == 1)
+        r.check("노트 분석: 메모지, 체크리스트와 이미지 OCR을 본문 번호에 연결",
+                pages.last?.text.contains("세포 호흡과 에너지") == true
+                    && pages.last?.text.contains("완료 · ATP") == true
+                    && pages.last?.blocks.contains(where: {
+                        $0.source == "삽입 이미지에서 인식" && $0.text.contains("MITOCHONDRIA")
+                    }) == true, pages.last?.text ?? "")
+
+        let longBody = String(repeating: "세포의 일반적인 역할과 관찰 방법을 기록했다. ", count: 320)
+        let target = "엽록소는 빛에너지를 흡수한다."
+        let longNote = [
+            NoteAnalysisPage(id: 0, blocks: [.init(source: "본문", text: longBody)]),
+            NoteAnalysisPage(id: 1, blocks: [.init(source: "본문", text: longBody + target)])
+        ]
+        let evidence = NoteEvidence.passages(from: longNote)
+        let selected = NoteEvidence.matching("엽록소가 하는 일은 무엇인가요?", in: evidence)
+        r.check("노트 분석: 긴 노트의 끝까지 분석하고 질문에 맞는 쪽을 찾음",
+                evidence.count > 2 && evidence.last?.text.hasSuffix(target) == true
+                    && selected.contains(where: { $0.page == 1 && $0.text.contains(target) }))
+    }
+
+    @MainActor
+    private static func noteCardTests(root: URL, _ r: Results) async throws {
+        LegacyMigration.skipForTesting()
+        let url = root.appendingPathComponent("Cards.badnote")
+        try makePDF(url)
+        let document = try await NoteDocument.open(url)
+        defer {
+            let key = AppPaths.key(for: url)
+            try? FileManager.default.removeItem(at: AppPaths.backups.appendingPathComponent(key))
+            try? FileManager.default.removeItem(at: AppPaths.journal.appendingPathComponent(key))
+        }
+        let bridge = EditorBridge()
+        let editor = DirectEditorView(document: document, tools: .shared, bridge: bridge)
+        let elements = ElementController()
+        elements.host = editor
+        var memo = PageElement(kind: .sticky, x: 40, y: 60, width: 105, height: 100)
+        memo.fill = .color
+        document.updateElements([memo], page: 0)
+
+        let start = CGPoint(x: 75, y: 95)
+        let end = CGPoint(x: 230, y: 110)
+        let stroke = line(.monoline, .systemBlue, start, end, width: 5)
+        guard let target = elements.memo(at: start, page: 0) else {
+            throw TestError(description: "메모지 획 시작점 선택")
+        }
+        elements.appendMemoStroke(stroke, id: target.id, page: 0)
+        memo = document.elements(for: 0)[0]
+        let local = memo.memoDrawing?.strokes.first
+        r.check("메모지 필기: 시작점으로 귀속하고 바깥까지 이어지는 획을 보존",
+                local != nil && memo.visualBounds.maxX > memo.frame.maxX && document.drawing(for: 0).strokes.isEmpty
+                    && elements.memo(at: end, page: 0) == nil)
+
+        let previous = memo.visualBounds
+        elements.select(memo.id, page: 0, showMenu: false)
+        guard elements.beginDrag(at: start, page: 0) else {
+            throw TestError(description: "메모지 끌기 시작")
+        }
+        elements.moveDrag(to: CGPoint(x: start.x + 27, y: start.y + 38))
+        elements.endDrag(cancelled: false)
+        memo = document.elements(for: 0)[0]
+        r.check("메모지 필기: 끌어 옮긴 만큼 획 전체가 이동",
+                abs(memo.visualBounds.maxX - previous.maxX - 27) < 0.1
+                    && abs(memo.visualBounds.maxY - previous.maxY - 38) < 0.1)
+        let anchor = NoteAnchor.note(root.appendingPathComponent("Linked.badnote"), embedded: true)
+        var linked = PageElement(kind: .anchor, x: 20, y: 20, width: 220, height: 240)
+        linked.anchor = anchor
+        bridge.insert(.card(linked))
+        var checklist = PageElement(kind: .widget, x: 20, y: 20, width: 220, height: 110)
+        checklist.widget = NoteWidget(kind: .checklist, title: "할 일", entries: [.init(text: "필기")])
+        bridge.insert(.card(checklist))
+        if let saved = document.elements(for: 0).first(where: { $0.id == checklist.id }) {
+            let hit = CGPoint(x: saved.x + 20, y: saved.y + NoteCardView.header + 12)
+            _ = elements.activateCard(saved, point: hit, page: 0)
+        }
+        _ = document.appendPage()
+        await document.flush(reason: "메모지와 카드 점검")
+        let read = try NoteLoader.load(url)
+        let saved = read.elements[0] ?? []
+        let savedMemo = saved.first(where: { $0.id == memo.id })
+        r.check("메모지 필기: 저장 후 좌표와 붙은 획 복원",
+                savedMemo?.frame == memo.frame && savedMemo?.memoDrawing?.strokes.count == 1)
+        r.check("앵커·미니앱: 삽입 후 노트 링크와 체크 상태를 저장",
+                saved.first(where: { $0.id == linked.id })?.anchor == anchor
+                    && saved.first(where: { $0.id == checklist.id })?.widget?.entries.first?.checked == true)
+        let preview = NoteCardPreview.load(url, index: 1)
+        r.check("노트 미리보기: 두 번째 페이지만 읽어 미리보기 생성",
+                preview.count == read.pdf.pageCount && preview.count >= 2 && preview.image != nil)
     }
 
     @MainActor
@@ -1001,6 +1125,24 @@ nonisolated enum SelfTest {
             r.check("PDF로 내보내기: .pdf로 생기고 유리가 그림으로 구워짐",
                     exported.pathExtension == "pdf" && baked.b > baked.r + 0.05, "\(baked)")
         }
+        let sharePDF = try FileSharing.prepare(noteURL, asPDF: true)
+        let shareOriginal = try FileSharing.prepare(noteURL, asPDF: false)
+        defer {
+            try? FileManager.default.removeItem(at: sharePDF.directory)
+            try? FileManager.default.removeItem(at: shareOriginal.directory)
+        }
+        let originalBytes = try Data(contentsOf: noteURL)
+        let sharedBytes = try Data(contentsOf: shareOriginal.url)
+        let afterSharingBytes = try Data(contentsOf: noteURL)
+        let sharedPage = PDFDocument(url: sharePDF.url)?.page(at: 0)
+        let sharedGlass = rgb(sharedPage.flatMap(render), at: CGPoint(x: 110, y: 100))
+        r.check("공유: PDF 사본에 유리를 굽고 원본은 보존", sharePDF.url.pathExtension == "pdf"
+                && sharedPage != nil && sharedGlass.b > sharedGlass.r + 0.05
+                && shareOriginal.url.pathExtension == "badnote" && originalBytes == sharedBytes
+                && originalBytes == afterSharingBytes)
+        let sharePlainPDF = try FileSharing.prepare(exported, asPDF: true)
+        defer { try? FileManager.default.removeItem(at: sharePlainPDF.directory) }
+        r.check("공유: 일반 PDF는 그대로 복사", try Data(contentsOf: sharePlainPDF.url) == Data(contentsOf: exported))
         r.check("서재: .badnote도 문서로 보임",
                 LibraryStore.scan(root).contains { $0.url.lastPathComponent == "Glass.badnote" })
 

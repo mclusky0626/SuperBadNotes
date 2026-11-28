@@ -16,6 +16,20 @@ final class EditorBridge {
     var pageCount = 0
     var canUndo = false
     var canRedo = false
+    var isEditingElement = false
+    var anchorRequest: AnchorRequest?
+    var widgetRequest: WidgetRequest?
+
+    struct AnchorRequest {
+        let id = UUID()
+        let anchor: NoteAnchor
+    }
+
+    struct WidgetRequest: Identifiable {
+        let id: UUID
+        let page: Int
+        let widget: NoteWidget
+    }
     /// 아래로 스크롤하면 도구 막대를 숨김
     var chromeHidden = false
     /// 마지막 페이지 끝까지 내려왔는지 (페이지 추가 버튼을 보여 줌)
@@ -41,6 +55,9 @@ final class EditorBridge {
     @ObservationIgnored var pageAddedAction: ((Int) -> Void)?
     /// 텍스트 상자·메모지·사진 넣기
     @ObservationIgnored var insertAction: ((Insert) -> Void)?
+    @ObservationIgnored var updateWidgetAction: ((WidgetRequest, NoteWidget) -> Void)?
+    @ObservationIgnored var finishEditingAction: (() -> Void)?
+    @ObservationIgnored var cancelImagePlacementAction: (() -> Void)?
     /// 책 보기에서 앞/뒤로 넘기기 (+1 / -1)
     @ObservationIgnored var turnAction: ((Int) -> Void)?
     /// 도구 막대에서 글자·메모지 모양을 바꿈 → 고른 상자에 적용
@@ -52,6 +69,7 @@ final class EditorBridge {
         case text(PageElement.Fill)
         case sticky
         case image(Data)
+        case card(PageElement)
     }
 
     func undo() { undoAction?() }
@@ -59,6 +77,8 @@ final class EditorBridge {
     func jump(to page: Int) { jumpAction?(page) }
     func pageAdded(_ page: Int) { pageAddedAction?(page) }
     func insert(_ what: Insert) { insertAction?(what) }
+    func finishEditing() { finishEditingAction?() }
+    func cancelImagePlacement() { cancelImagePlacementAction?() }
     func turn(_ delta: Int) { turnAction?(delta) }
     func restyle() { restyleAction?() }
     func requestJump() { jumpRequest += 1 }
@@ -68,6 +88,7 @@ final class EditorBridge {
         owner = ObjectIdentifier(editor)
         canUndo = false
         canRedo = false
+        isEditingElement = false
         chromeHidden = false
     }
 
@@ -79,10 +100,14 @@ final class EditorBridge {
         jumpAction = nil
         pageAddedAction = nil
         insertAction = nil
+        finishEditingAction = nil
+        updateWidgetAction = nil
+        cancelImagePlacementAction = nil
         turnAction = nil
         restyleAction = nil
         zoomAction = nil
         isBook = false
+        isEditingElement = false
         canUndo = false
         canRedo = false
     }

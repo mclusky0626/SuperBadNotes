@@ -88,6 +88,9 @@ struct GlassMarks: View {
                 }
             }
         }
+        .overlay {
+            GlassTiltReflection(shape: PathShape(outline: highlightOutline), surface: surface)
+        }
         .task(id: capture) {
             guard let placement, capture.enabled else { backdrop = nil; return }
             try? await Task.sleep(for: .milliseconds(80))
@@ -99,6 +102,34 @@ struct GlassMarks: View {
         .environment(\.layoutDirection, .leftToRight)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    private var highlightOutline: CGPath {
+        let result = CGMutablePath()
+        for mark in marks {
+            result.addPath(mark.path, transform: CGAffineTransform(translationX: mark.frame.minX - frame.minX,
+                                                                    y: mark.frame.minY - frame.minY))
+        }
+        return result
+    }
+
+}
+
+private struct GlassTiltReflection: View {
+    let shape: PathShape
+    let surface: GlassSurface
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if AppSettings.shared.glassTilt, !reduceMotion {
+            let offset = MotionParallax.shared.glassOffset
+            let horizontal = min(1, max(-1, offset.width / 24))
+            let vertical = min(1, max(-1, offset.height / 24))
+            let glare = LinearGradient(colors: [.white.opacity(0.4), .white.opacity(0.06), .clear],
+                                       startPoint: UnitPoint(x: 0.22 + horizontal * 0.34, y: 0.05 + vertical * 0.34),
+                                       endPoint: UnitPoint(x: 0.6 + horizontal * 0.3, y: 0.55 + vertical * 0.3))
+            shape.fill(glare).opacity(surface == .panel ? 0.65 : 0.38)
+        }
     }
 }
 

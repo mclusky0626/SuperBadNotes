@@ -16,10 +16,11 @@
 import PDFKit
 import UIKit
 import CryptoKit
+import PencilKit
 
 nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
     enum Kind: String, Codable, Sendable {
-        case text, sticky, image
+        case text, sticky, image, anchor, widget
     }
 
     /// 텍스트 상자 바탕
@@ -75,6 +76,28 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
     /// 글자 자체를 Liquid Glass로 (색 = textColor) + 진하기 0~1
     var glassText = false
     var glassTextStrength: Double = 0.4
+    var attachedInk: Data?
+    var anchor: NoteAnchor?
+    var widget: NoteWidget?
+
+    var memoDrawing: PKDrawing? {
+        get { attachedInk.flatMap { try? PKDrawing(data: $0) } }
+        set {
+            if let newValue, !newValue.strokes.isEmpty { attachedInk = newValue.dataRepresentation() }
+            else { attachedInk = nil }
+        }
+    }
+
+    var withoutMemoInk: Self {
+        var copy = self
+        copy.attachedInk = nil
+        return copy
+    }
+
+    var visualBounds: CGRect {
+        guard let drawing = memoDrawing, !drawing.strokes.isEmpty else { return frame }
+        return frame.union(drawing.bounds.offsetBy(dx: x, dy: y))
+    }
 
     init(kind: Kind, x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) {
         self.kind = kind
@@ -90,7 +113,7 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, x, y, width, height, text, fontSize, bold, textColor, alignment, fill, fillColor, imageID
-        case font, glassClear, glassTint, glassText, glassTextStrength
+        case font, glassClear, glassTint, glassText, glassTextStrength, attachedInk, anchor, widget
     }
 
     /// 예전(1.2) 파일에는 글꼴·유리 값이 없어서 없으면 기본값
@@ -115,6 +138,9 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
         glassTint = try c.decodeIfPresent(Double.self, forKey: .glassTint) ?? (kind == .sticky ? 0.3 : 0)
         glassText = try c.decodeIfPresent(Bool.self, forKey: .glassText) ?? false
         glassTextStrength = try c.decodeIfPresent(Double.self, forKey: .glassTextStrength) ?? 0.4
+        attachedInk = try c.decodeIfPresent(Data.self, forKey: .attachedInk)
+        anchor = try c.decodeIfPresent(NoteAnchor.self, forKey: .anchor)
+        widget = try c.decodeIfPresent(NoteWidget.self, forKey: .widget)
     }
 
     var frame: CGRect {
@@ -127,7 +153,8 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
-    var hasText: Bool { kind != .image }
+    var hasText: Bool { kind == .text || kind == .sticky }
+    var isCard: Bool { kind == .anchor || kind == .widget }
     /// 메모지는 '색 바탕'이면 종이 메모지, 아니면 유리 메모지 (예전 메모지는 바탕 값이 없어서 유리)
     var usesGlass: Bool { kind == .sticky ? fill != .color : (kind == .text && fill == .glass) }
 
@@ -136,7 +163,7 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
         switch kind {
         case .sticky: CGSize(width: 18, height: 16)
         case .text: fill == .none ? CGSize(width: 6, height: 4) : CGSize(width: 14, height: 10)
-        case .image: .zero
+        case .image, .anchor, .widget: .zero
         }
     }
 
@@ -145,6 +172,7 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
         case .sticky: 22
         case .text: fill == .glass ? 18 : 10
         case .image: 4
+        case .anchor, .widget: 15
         }
     }
 
@@ -197,6 +225,16 @@ nonisolated enum ElementRenderer {
     static func drawBackground(_ e: PageElement, in context: CGContext, rect: CGRect, live: Bool) {
         let path = UIBezierPath(roundedRect: rect, cornerRadius: min(e.cornerRadius, rect.width / 2, rect.height / 2)).cgPath
         switch (e.kind, e.fill) {
+        case (.anchor, _), (.widget, _):
+            context.saveGState()
+            context.addPath(path)
+            context.setFillColor(UIColor(white: 0.98, alpha: 1).cgColor)
+            context.fillPath()
+            context.addPath(path)
+            context.setStrokeColor(UIColor(white: 0.82, alpha: 1).cgColor)
+            context.setLineWidth(1)
+            context.strokePath()
+            context.restoreGState()
         case (.text, .color), (.sticky, .color):
             context.addPath(path)
             context.setFillColor(e.fillColor.uiColor.withAlphaComponent(e.fillColor.a < 0.01 ? 1 : e.fillColor.a).cgColor)
@@ -228,6 +266,18 @@ nonisolated enum ElementRenderer {
         }
     }
 
+    static func drawMemoInk(_ drawing: PKDrawing, at origin: CGPoint, in context: CGContext, glass: Bool = true) {
+        context.saveGState()
+        context.translateBy(x: origin.x, y: origin.y)
+        for stroke in drawing.strokes {
+            let sampled = InkRenderer.sample(stroke)
+            if glass || sampled.glassStrength == nil {
+                InkRenderer.draw(sampled, in: context, smooth: false)
+            }
+        }
+        context.restoreGState()
+    }
+
     /// 글자 또는 사진. UIKit 좌표(위가 원점)인 상태에서 불러야 함
     static func drawContent(_ e: PageElement, image: CGImage?, in context: CGContext, rect: CGRect, forPDF: Bool = false) {
         switch e.kind {
@@ -244,6 +294,25 @@ nonisolated enum ElementRenderer {
             UIImage(cgImage: image).draw(in: rect)
             UIGraphicsPopContext()
             context.restoreGState()
+        case .anchor, .widget:
+            UIGraphicsPushContext(context)
+            let title = e.anchor?.title ?? e.widget?.title ?? ""
+            (title as NSString).draw(in: CGRect(x: rect.minX + 14, y: rect.minY + 11,
+                                                 width: max(1, rect.width - 28), height: 26),
+                                    withAttributes: [.font: UIFont.systemFont(ofSize: 17, weight: .semibold),
+                                                     .foregroundColor: UIColor(white: 0.14, alpha: 1)])
+            if e.isCard, let widget = e.widget {
+                let subtitle = switch widget.kind {
+                case .counter: String(widget.count)
+                case .timer: String(format: "%02d:%02d", widget.seconds(at: Date()) / 60, widget.seconds(at: Date()) % 60)
+                case .checklist: widget.entries.map { ($0.checked ? "✓  " : "○  ") + $0.text }.joined(separator: "\n")
+                }
+                (subtitle as NSString).draw(in: CGRect(x: rect.minX + 14, y: rect.minY + 39,
+                                                        width: max(1, rect.width - 28), height: max(1, rect.height - 42)),
+                                            withAttributes: [.font: UIFont.systemFont(ofSize: 14),
+                                                             .foregroundColor: UIColor(white: 0.28, alpha: 1)])
+            }
+            UIGraphicsPopContext()
         case .text, .sticky:
             guard !e.text.isEmpty else { return }
             if e.glassText {
@@ -363,7 +432,17 @@ nonisolated enum ElementPayload {
                     if parts.first == Substring(format),
                        let saved = PageGeometry(serialized: Array(parts.dropFirst())), !saved.isClose(to: current) {
                         let t = current.transform(from: saved)
-                        for i in elements.indices { elements[i].frame = elements[i].frame.applying(t).standardized }
+                        for i in elements.indices {
+                            let old = elements[i].frame
+                            let new = old.applying(t).standardized
+                            if let drawing = elements[i].memoDrawing {
+                                let local = CGAffineTransform(translationX: old.minX, y: old.minY)
+                                    .concatenating(t)
+                                    .concatenating(CGAffineTransform(translationX: -new.minX, y: -new.minY))
+                                elements[i].memoDrawing = drawing.transformed(using: local)
+                            }
+                            elements[i].frame = new
+                        }
                     }
                 }
                 if let images = annotation.value(forAnnotationKey: imagesKey) as? String {
@@ -387,7 +466,7 @@ nonisolated final class ElementAnnotation: PDFAnnotation {
     private var bakeGlass = true
 
     init(elements: [PageElement], images: [String: Data], geometry: PageGeometry, bakeGlass: Bool = true) throws {
-        var rect = elements.reduce(CGRect.null) { $0.union($1.frame) }
+        var rect = elements.reduce(CGRect.null) { $0.union($1.visualBounds) }
             .applying(geometry.canvasToPage).insetBy(dx: -2, dy: -2).intersection(geometry.box)
         if rect.isNull || rect.width < 1 || rect.height < 1 {
             rect = CGRect(x: geometry.box.minX, y: geometry.box.minY, width: 1, height: 1)
@@ -416,10 +495,12 @@ nonisolated final class ElementAnnotation: PDFAnnotation {
         context.concatenate(geometry.canvasToPage)
         for element in elements {
             // .badnote: 유리(바탕·메모지·유리 글자)는 흉내 내지 않음
-            if !bakeGlass && element.glassText { continue }
             ElementRenderer.drawBackground(element, in: context, rect: element.frame, live: !bakeGlass)
             ElementRenderer.drawContent(element, image: element.imageID.flatMap { images[$0] }, in: context, rect: element.frame,
-                                        forPDF: true)
+                                        forPDF: bakeGlass)
+            if let drawing = element.memoDrawing {
+                ElementRenderer.drawMemoInk(drawing, at: element.frame.origin, in: context, glass: bakeGlass)
+            }
         }
         context.restoreGState()
     }

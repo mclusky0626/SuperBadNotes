@@ -9,7 +9,9 @@
 //  좌표 = 페이지 캔버스 좌표 (PageView 안)
 //
 
+import SwiftUI
 import UIKit
+import PencilKit
 
 /// 요소 하나의 글자·사진을 타일로 그림 (백그라운드 스레드)
 nonisolated final class ElementTileRenderer: TileRenderer, @unchecked Sendable {
@@ -28,6 +30,21 @@ nonisolated final class ElementTileRenderer: TileRenderer, @unchecked Sendable {
     }
 }
 
+nonisolated private final class MemoInkTiles: TileRenderer, @unchecked Sendable {
+    let renderer: InkTileRenderer
+    let origin: CGPoint
+
+    init(ink: PageInk, origin: CGPoint) {
+        renderer = InkTileRenderer(ink: ink)
+        self.origin = origin
+    }
+
+    func drawTile(in context: CGContext) {
+        context.translateBy(x: -origin.x, y: -origin.y)
+        renderer.drawTile(in: context)
+    }
+}
+
 final class ElementView: UIView {
     private(set) var element: PageElement
     private var image: CGImage?
@@ -38,6 +55,12 @@ final class ElementView: UIView {
     /// 유리 글자: 글자 모양으로 오려 낸 진짜 유리
     private var glyphGlass: GlassShapeHost?
     private var tiles: TiledView?
+    private var memoTiles: TiledView?
+    private var memoGlass: GlassShapeHost?
+    private var card: (UIView & UIContentView)?
+    private var previewTask: Task<Void, Never>?
+    private var preview: NoteCardPreview?
+    private var previewPage = 0
     private(set) var textView: UITextView?
 
     init(element: PageElement, image: CGImage?, scene: GlassScene? = nil) {
@@ -68,10 +91,18 @@ final class ElementView: UIView {
             resetPreview()
             return
         }
-        rebuild()
+        if new.isCard, old.isCard, old.anchor == new.anchor {
+            updateCard()
+        } else if old.attachedInk != new.attachedInk, moved.withoutMemoInk == new.withoutMemoInk,
+                  old.frame.size == new.frame.size, !imageChanged {
+            updateMemoInk(new.memoDrawing)
+        } else {
+            rebuild()
+        }
     }
 
     private func resetPreview() {
+        card?.frame = bounds
         updatePanel()
         tiles?.transform = .identity
         tiles?.frame = bounds
@@ -82,6 +113,7 @@ final class ElementView: UIView {
         frame = newFrame
         placement?.rect = frame
         updatePanel()
+        card?.frame = bounds
         if let tiles {
             if element.kind == .image {
                 // 사진은 비율 그대로 늘려 보여 줌
@@ -126,6 +158,11 @@ final class ElementView: UIView {
     }
 
     private func rebuild() {
+        if element.isCard {
+            updateCard()
+            loadPreviewIfVisible()
+            return
+        }
         tiles?.removeFromSuperview()
         tiles = nil
         let size = element.frame.size
@@ -153,6 +190,104 @@ final class ElementView: UIView {
         addSubview(view)
         tiles = view
         updateGlyphs()
+        updateMemoInk(element.memoDrawing)
+    }
+
+    private func updateCard() {
+        let configuration = UIHostingConfiguration {
+            NoteCardView(element: element, pageIndex: previewPage, preview: preview)
+        }.margins(.all, 0)
+        if let card {
+            card.configuration = configuration
+            card.frame = bounds
+        } else {
+            let view = configuration.makeContentView()
+            view.frame = bounds
+            view.backgroundColor = .clear
+            addSubview(view)
+            card = view
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            previewTask?.cancel()
+            previewTask = nil
+        } else {
+            loadPreviewIfVisible()
+        }
+    }
+
+    func loadPreviewIfVisible() {
+        guard element.anchor?.kind == .preview, previewTask == nil, preview == nil, window != nil else { return }
+        var parent = superview
+        while let view = parent {
+            guard !view.isHidden else { return }
+            if let scroll = view as? UIScrollView {
+                guard scroll.bounds.intersects(convert(bounds, to: scroll)) else { return }
+                loadPreview()
+                return
+            }
+            parent = view.superview
+        }
+    }
+
+    func turnPreview(by delta: Int) {
+        guard let preview, (0..<preview.count).contains(previewPage + delta) else { return }
+        previewPage += delta
+        loadPreview()
+    }
+
+    func refreshPreview() {
+        guard element.anchor?.kind == .preview else { return }
+        loadPreview()
+    }
+
+    private func loadPreview() {
+        guard let anchor = element.anchor else { return }
+        previewTask?.cancel()
+        let page = previewPage
+        preview = nil
+        updateCard()
+        previewTask = Task { [weak self] in
+            var picture = await Task.detached(priority: .utility) { NoteCardPreview.load(anchor, index: page) }.value
+            guard !Task.isCancelled, let self else { return }
+            if page != 0, picture.count == 0 {
+                picture = await Task.detached(priority: .utility) { NoteCardPreview.load(anchor, index: 0) }.value
+                guard !Task.isCancelled else { return }
+                self.previewPage = 0
+            }
+            self.preview = picture
+            self.previewTask = nil
+            self.updateCard()
+        }
+    }
+
+    func updateMemoInk(_ drawing: PKDrawing?) {
+        updateMemoInk(drawing.map(PageInk.init(drawing:)))
+    }
+
+    func updateMemoInk(_ ink: PageInk?) {
+        memoTiles?.removeFromSuperview()
+        memoGlass?.removeFromSuperview()
+        memoTiles = nil
+        memoGlass = nil
+        guard let ink else { return }
+        let strokes = ink.sampledStrokes()
+        guard !strokes.isEmpty else { return }
+        let frame = strokes.reduce(CGRect.null) { $0.union($1.bounds) }.insetBy(dx: -2, dy: -2).integral
+        if !frame.isEmpty, !frame.isNull {
+            let view = TiledView(frame: frame, renderer: MemoInkTiles(ink: ink, origin: frame.origin))
+            addSubview(view)
+            memoTiles = view
+        }
+        let marks = strokes.compactMap { GlassMark(stroke: $0) }
+        if !marks.isEmpty {
+            let glass = GlassShapeHost(marks: marks, placement: placement, surface: .pen)
+            addSubview(glass)
+            memoGlass = glass
+        }
     }
 
     private func updateGlyphs() {

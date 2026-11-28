@@ -12,6 +12,7 @@ import PencilKit
 struct ContentView: View {
     @Environment(ThemeStore.self) private var themes
     @State private var note: NoteDocument?
+    @State private var anchorHistory: [URL] = []
     @State private var isOpening = false
     @State private var showTheme = false
     @State private var showSettings = false
@@ -24,6 +25,7 @@ struct ContentView: View {
             if let note {
                 EditorScreen(note: note,
                              onClose: { Task { await closeNote() } },
+                             onOpenAnchor: { url in Task { await openNote(url, followingAnchor: true) } },
                              onTheme: { showTheme = true },
                              onSettings: { showSettings = true },
                              onLog: { showLog = true })
@@ -107,24 +109,40 @@ struct ContentView: View {
 
     // MARK: 문서 열고 닫기
 
-    func openNote(_ url: URL, remember: Bool = true) async {
-        if let old = note {
-            await old.flush(reason: "다른 문서 열기")
-        }
+    @discardableResult
+    func openNote(_ url: URL, remember: Bool = true, followingAnchor: Bool = false) async -> Bool {
+        guard !isOpening else { return false }
+        if url.standardizedFileURL == note?.url.standardizedFileURL { return true }
         isOpening = true
         defer { isOpening = false }
+        let old = note
+        if let old {
+            await old.flush(reason: "다른 문서 열기")
+            guard !old.hasUnsavedChanges else {
+                log.error("변경 사항을 저장한 뒤 다른 노트를 열 수 있어요.")
+                return false
+            }
+        }
         do {
             let opened = try await NoteDocument.open(url)
+            if followingAnchor, let old { anchorHistory.append(old.url) }
             note = opened
             if remember { LastOpened.remember(url) }
+            return true
         } catch {
             log.error("열기 실패: \(url.lastPathComponent) — \(error.localizedDescription)")
+            return false
         }
     }
 
     /// 서재로 돌아감. 남은 필기를 다 저장한 뒤 표지 썸네일이 새로 그려지게 목록을 다시 읽음
     func closeNote() async {
-        guard let current = note else { return }
+        guard !isOpening, let current = note else { return }
+        if let previous = anchorHistory.last {
+            if await openNote(previous) { anchorHistory.removeLast() }
+            else if !FileManager.default.fileExists(atPath: previous.path) { anchorHistory.removeLast() }
+            return
+        }
         await current.flush(reason: "문서 닫기")
         note = nil
         LibraryStore.shared.changed()

@@ -40,6 +40,18 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
     private let elements = ElementController()
     private let elementTap = UITapGestureRecognizer()
     private let elementPan = UIPanGestureRecognizer()
+    private let memoGesture = InkGestureRecognizer()
+    private let memoWetInk = WetInkView(frame: .zero)
+    private var memoInput: MemoInput?
+
+    private struct MemoInput {
+        let page: PageView
+        let memo: PageElement
+        var builder: StrokeBuilder?
+        var eraser: PKEraserTool?
+        var ink: PageInk?
+        var last: CGPoint
+    }
     private let fallbackUndo = UndoManager()
     private var pendingImage: (page: Int, point: CGPoint)?
 
@@ -68,11 +80,24 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
         // 종이는 다크 모드에서도 흰색 → 잉크 색을 뒤집지 않게
         canvas.overrideUserInterfaceStyle = .light
         addSubview(canvas)
+        memoWetInk.frame = bounds
+        memoWetInk.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(memoWetInk)
+        memoGesture.onBegan = { [weak self] touch, _ in self?.beginMemoInput(touch) ?? false }
+        memoGesture.onMoved = { [weak self] touch, event in self?.moveMemoInput(touch, event: event) }
+        memoGesture.onEnded = { [weak self] touch, event, cancelled in
+            self?.endMemoInput(touch, event: event, cancelled: cancelled)
+        }
+        canvas.addGestureRecognizer(memoGesture)
+        canvas.drawingGestureRecognizer.require(toFail: memoGesture)
 
         pagesView.layer.anchorPoint = .zero
         canvas.insertSubview(pagesView, at: 0)
 
         elements.host = self
+        elements.editingChanged = { [weak bridge] in bridge?.isEditingElement = $0 }
+        elements.openAnchor = { [weak bridge] anchor in bridge?.anchorRequest = .init(anchor: anchor) }
+        elements.editWidget = { [weak bridge] page, id, widget in bridge?.widgetRequest = .init(id: id, page: page, widget: widget) }
         elements.tools = InkToolState.shared
         let pdf = document.pdf
         for index in 0..<pdf.pageCount {
@@ -101,6 +126,9 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
         elementPan.addTarget(self, action: #selector(handleElementPan(_:)))
         canvas.addGestureRecognizer(elementPan)
         canvas.panGestureRecognizer.require(toFail: elementPan)
+        elementTap.require(toFail: memoGesture)
+        // A tap on an interactive card must not also leave an Apple PencilKit mark.
+        canvas.drawingGestureRecognizer.require(toFail: elementTap)
 
         let menu = UIEditMenuInteraction(delegate: self)
         addInteraction(menu)
@@ -125,6 +153,11 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
         bridge.jumpAction = { [weak self] page in self?.scroll(toPage: page, animated: true) }
         bridge.pageAddedAction = { [weak self] page in self?.pageAdded(page) }
         bridge.insertAction = { [weak self] what in self?.insert(what) }
+        bridge.updateWidgetAction = { [weak self] request, widget in
+            self?.elements.updateWidget(widget, id: request.id, page: request.page)
+        }
+        bridge.finishEditingAction = { [weak self] in self?.elements.endEditing() }
+        bridge.cancelImagePlacementAction = { [weak self] in self?.pendingImage = nil }
         bridge.restyleAction = { [weak self] in self?.elements.restyleFromTools() }
         bridge.zoomAction = { [weak self] percent in
             guard let self else { return }
@@ -141,6 +174,9 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
 
     func setFingerDrawing(_ on: Bool) {
         canvas.drawingPolicy = on ? .anyInput : .pencilOnly
+        let touches = [UITouch.TouchType.pencil] + (on ? [.direct] : [])
+        let allowed = touches.map { NSNumber(value: $0.rawValue) }
+        if memoGesture.allowedTouchTypes != allowed { memoGesture.allowedTouchTypes = allowed }
     }
 
     private var twoUp = AppSettings.shared.twoUpLandscape
@@ -387,6 +423,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
         reportZoom()
         syncUnderlay()
         elements.updateSelectionFrame()
+        loadVisibleCardPreviews(in: scrollView)
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
@@ -398,8 +435,15 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         defer { updateBoardMap() }
         updateCurrentPage()
+        loadVisibleCardPreviews(in: scrollView)
         if elements.selected != nil { editMenu?.dismissMenu() }
         updateChromeVisibility()
+    }
+
+    private func loadVisibleCardPreviews(in scroll: UIScrollView) {
+        for page in pageViews where !page.isHidden && scroll.bounds.intersects(page.convert(page.bounds, to: scroll)) {
+            page.loadVisibleCardPreviews()
+        }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
@@ -465,6 +509,70 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
 
     // MARK: 요소
 
+    private func beginMemoInput(_ touch: UITouch) -> Bool {
+        let tools = InkToolState.shared
+        guard !elements.isEditing, !(tools.tool.places && tools.placementArmed),
+              let (page, point) = pageHit(touch.location(in: canvas)),
+              let memo = elements.memo(at: point, page: page.index) else { return false }
+        if touch.type != .pencil && elements.grabs(point, page: page.index) { return false }
+        var input = MemoInput(page: page, memo: memo, last: point)
+        if let pen = canvas.tool as? PKInkingTool {
+            input.builder = StrokeBuilder(inkType: pen.inkType, color: pen.color, width: pen.width,
+                                          pressureRange: 0.65...1.35, startTime: touch.timestamp,
+                                          seed: UInt32.random(in: 1...0xFFFF))
+        } else if let eraser = canvas.tool as? PKEraserTool, let drawing = memo.memoDrawing {
+            input.eraser = eraser
+            input.ink = PageInk(drawing: drawing)
+        } else { return false }
+        memoInput = input
+        elements.clearSelection()
+        moveMemoInput(touch, event: nil)
+        return true
+    }
+
+    private func moveMemoInput(_ touch: UITouch, event: UIEvent?) {
+        guard var input = memoInput else { return }
+        let touches = event?.coalescedTouches(for: touch) ?? [touch]
+        if var builder = input.builder {
+            for sample in touches {
+                let pencil = sample.type == .pencil
+                builder.add(InputSample(location: sample.location(in: input.page), time: sample.timestamp,
+                                        force: pencil && sample.maximumPossibleForce > 0 ? sample.force / sample.maximumPossibleForce : nil,
+                                        azimuth: pencil ? sample.azimuthAngle(in: input.page) : 0,
+                                        altitude: pencil ? sample.altitudeAngle : .pi / 2))
+            }
+            input.builder = builder
+            memoWetInk.setActive(builder.makeStroke(), page: input.page)
+        } else if let eraser = input.eraser, let ink = input.ink {
+            let origin = input.memo.frame.origin
+            let start = CGPoint(x: input.last.x - origin.x, y: input.last.y - origin.y)
+            let points = touches.map { $0.location(in: input.page) }
+            let local = points.map { CGPoint(x: $0.x - origin.x, y: $0.y - origin.y) }
+            let sweep = StrokeEditing.Sweep(from: start, through: local, radius: max(1, eraser.width / 2))
+            if !ink.erase(sweep, partial: eraser.eraserType != .vector, highlightersOnly: false).isNull {
+                input.page.elementView(input.memo.id)?.updateMemoInk(ink)
+            }
+            input.last = points.last ?? input.last
+            memoWetInk.setEraser(center: input.last, radius: max(1, eraser.width / 2), page: input.page)
+        }
+        memoInput = input
+    }
+
+    private func endMemoInput(_ touch: UITouch, event: UIEvent?, cancelled: Bool) {
+        if !cancelled { moveMemoInput(touch, event: event) }
+        guard let input = memoInput else { return }
+        memoInput = nil
+        memoWetInk.setActive(nil, page: nil)
+        memoWetInk.setEraser(center: nil, radius: 0, page: nil)
+        if cancelled {
+            if input.ink != nil { input.page.elementView(input.memo.id)?.updateMemoInk(input.memo.memoDrawing) }
+        } else if let stroke = input.builder?.makeStroke() {
+            elements.appendMemoStroke(stroke, id: input.memo.id, page: input.page.index)
+        } else if let ink = input.ink {
+            elements.commitMemoErasure([input.memo.id: ink], page: input.page.index)
+        }
+    }
+
     private func pageHit(_ point: CGPoint) -> (PageView, CGPoint)? {
         let inPages = canvas.convert(point, to: pagesView)
         let hit = pageViews.first { $0.frame.contains(inPages) }
@@ -475,7 +583,10 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard let (pageView, point) = pageHit(touch.location(in: canvas)) else { return gestureRecognizer === elementTap }
         if gestureRecognizer === elementPan { return elements.grabs(point, page: pageView.index) }
-        if AppSettings.shared.fingerDrawing { return elements.hit(point, page: pageView.index) != nil }
+        if AppSettings.shared.fingerDrawing {
+            return (InkToolState.shared.tool.places && InkToolState.shared.placementArmed)
+                || elements.hit(point, page: pageView.index) != nil
+        }
         return true
     }
 
@@ -498,6 +609,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
             return
         }
         if let hit = elements.hit(point, page: pageView.index) {
+            if elements.activateCard(hit, point: point, page: pageView.index) { return }
             pageView.elementView(hit.id)?.animateGlassTap()
             if elements.selected?.id == hit.id, hit.hasText {
                 elements.beginEditing()
@@ -506,13 +618,20 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
             }
             return
         }
-        switch InkToolState.shared.tool {
+        let tools = InkToolState.shared
+        guard !tools.tool.places || tools.placementArmed else {
+            if elements.selected != nil { elements.clearSelection() }
+            return
+        }
+        switch tools.tool {
         case .text:
             elements.clearSelection()
-            elements.insertText(at: point, page: pageView.index, pageSize: pageView.bounds.size, fill: InkToolState.shared.textFill)
+            elements.insertText(at: point, page: pageView.index, pageSize: pageView.bounds.size, fill: tools.textFill)
+            tools.finishPlacement()
         case .sticky:
             elements.clearSelection()
             elements.insertSticky(center: point, page: pageView.index, pageSize: pageView.bounds.size)
+            tools.finishPlacement()
         case .image:
             elements.clearSelection()
             pendingImage = (pageView.index, point)
@@ -566,6 +685,8 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
             elements.insertText(at: CGPoint(x: center.x - width / 2, y: center.y), page: index, pageSize: size, fill: fill)
         case .sticky:
             elements.insertSticky(center: center, page: index, pageSize: size)
+        case .card(let item):
+            elements.insertCard(item, center: center, page: index, pageSize: size)
         case .image(let data):
             Task { [weak self] in
                 let prepared = await Task.detached(priority: .userInitiated) { ElementImages.prepare(data) }.value
@@ -576,6 +697,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
                 }
                 self.document.addImage(id: prepared.id, data: prepared.data)
                 self.elements.insertImage(id: prepared.id, size: prepared.size, center: center, page: index, pageSize: size)
+                if self.elements.tools?.tool == .image { self.elements.tools?.finishPlacement() }
             }
         }
     }

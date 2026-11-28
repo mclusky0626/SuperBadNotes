@@ -7,6 +7,7 @@
 //
 
 import UIKit
+import PencilKit
 
 @MainActor
 protocol ElementHost: AnyObject {
@@ -49,6 +50,9 @@ final class ElementController: NSObject, UITextViewDelegate {
 
     weak var host: ElementHost?
     var tools: InkToolState?
+    var editingChanged: ((Bool) -> Void)?
+    var openAnchor: ((NoteAnchor) -> Void)?
+    var editWidget: ((Int, UUID, NoteWidget) -> Void)?
     private(set) var selected: Selected?
     private var drag: Drag?
     private var editing: Editing?
@@ -75,6 +79,13 @@ final class ElementController: NSObject, UITextViewDelegate {
     func hit(_ point: CGPoint, page: Int) -> PageElement? {
         let slop = 6 / max(host?.elementZoom(on: page) ?? 1, 0.01)
         return elements(page).last { $0.frame.insetBy(dx: -slop, dy: -slop).contains(point) }
+    }
+
+    func memo(at point: CGPoint, page: Int) -> PageElement? {
+        guard let top = elements(page).last(where: { $0.frame.contains(point) }),
+              top.kind == .sticky,
+              UIBezierPath(roundedRect: top.frame, cornerRadius: top.cornerRadius).contains(point) else { return nil }
+        return top
     }
 
     /// 고른 요소를 잡을 수 있는 자리인지 (몸통 또는 크기 손잡이)
@@ -206,6 +217,96 @@ final class ElementController: NSObject, UITextViewDelegate {
         place(element, page: page, edit: false, name: "사진")
     }
 
+    func insertCard(_ card: PageElement, center: CGPoint, page: Int, pageSize: CGSize) {
+        var card = card
+        card.width = min(card.width, max(1, pageSize.width - 8))
+        card.height = min(card.height, max(1, pageSize.height - 8))
+        card.x = min(max(4, center.x - card.width / 2), max(4, pageSize.width - card.width - 4))
+        card.y = min(max(4, center.y - card.height / 2), max(4, pageSize.height - card.height - 4))
+        place(card, page: page, edit: false, name: card.kind == .anchor ? "앵커" : "미니앱")
+    }
+
+    func updateWidget(_ widget: NoteWidget, id: UUID, page: Int) {
+        let before = elements(page)
+        guard let index = before.firstIndex(where: { $0.id == id && $0.kind == .widget }) else { return }
+        var after = before
+        after[index].widget = widget
+        if widget.kind == .checklist {
+            after[index].height = NoteCardView.header + NoteCardView.row * CGFloat(max(1, widget.entries.count)) + 8
+        }
+        guard after != before else { return }
+        commit(after, previous: before, page: page, name: "미니앱")
+        updateSelectionFrame()
+    }
+
+    /// Returns false for the card's menu handle so the editor can select and move it.
+    func activateCard(_ element: PageElement, point: CGPoint, page: Int) -> Bool {
+        guard element.isCard, element.frame.contains(point) else { return false }
+        let x = point.x - element.x, y = point.y - element.y
+        if y < NoteCardView.header, x > element.width - 42 { return false }
+        if let anchor = element.anchor {
+            if anchor.kind == .preview, y >= element.height - NoteCardView.footer {
+                let view = host?.elementPageView(page)?.elementView(element.id)
+                if x < 55 { view?.turnPreview(by: -1) }
+                if x > element.width - 55 { view?.turnPreview(by: 1) }
+            } else if anchor.kind != .preview || y >= NoteCardView.header {
+                openAnchor?(anchor)
+            } else {
+                return false
+            }
+            return true
+        }
+        guard y >= NoteCardView.header, var widget = element.widget else { return false }
+        switch widget.kind {
+        case .checklist:
+            let row = Int((y - NoteCardView.header) / NoteCardView.row)
+            guard widget.entries.indices.contains(row) else { return false }
+            widget.entries[row].checked.toggle()
+        case .counter:
+            if x < 55, widget.count > -999999 { widget.count -= 1 }
+            else if x > element.width - 55, widget.count < 999999 { widget.count += 1 }
+            else { return false }
+        case .timer:
+            let now = Date()
+            if x < 55 {
+                widget.deadline = nil
+                widget.remaining = widget.duration
+            } else if x > element.width - 55 {
+                let remaining = widget.seconds(at: now)
+                if widget.deadline != nil, remaining > 0 {
+                    widget.remaining = remaining
+                    widget.deadline = nil
+                } else {
+                    widget.deadline = now.addingTimeInterval(Double(remaining > 0 ? remaining : widget.duration))
+                }
+            } else { return false }
+        }
+        updateWidget(widget, id: element.id, page: page)
+        return true
+    }
+
+    func appendMemoStroke(_ stroke: PKStroke, id: UUID, page: Int) {
+        let before = elements(page)
+        guard let index = before.firstIndex(where: { $0.id == id && $0.kind == .sticky }) else { return }
+        var after = before
+        var drawing = after[index].memoDrawing ?? PKDrawing()
+        var local = stroke
+        let frame = after[index].frame
+        local.transform = stroke.transform.concatenating(CGAffineTransform(translationX: -frame.minX, y: -frame.minY))
+        drawing.strokes.append(local)
+        after[index].memoDrawing = drawing
+        commit(after, previous: before, page: page, name: "메모지 필기")
+    }
+
+    func commitMemoErasure(_ drawings: [UUID: PageInk], page: Int) {
+        let before = elements(page)
+        var after = before
+        for index in after.indices {
+            if let ink = drawings[after[index].id] { after[index].memoDrawing = ink.currentDrawing() }
+        }
+        if before != after { commit(after, previous: before, page: page, name: "지우기") }
+    }
+
     /// 도구 막대에서 글자·메모지 모양을 바꾸면 지금 고른(고치는) 상자에도 바로 적용
     func restyleFromTools() {
         guard let tools, let selected, let element = selectedElement else { return }
@@ -227,7 +328,7 @@ final class ElementController: NSObject, UITextViewDelegate {
             updated.fill = tools.stickyGlass ? .glass : .color
             updated.glassClear = tools.stickyGlassClear
             if tools.stickyGlass && updated.glassTint < 0.01 && tools.stickyColor.a > 0.01 { updated.glassTint = 0.5 }
-        case .image:
+        case .image, .anchor, .widget:
             return
         }
         guard updated != element else { return }
@@ -289,6 +390,11 @@ final class ElementController: NSObject, UITextViewDelegate {
             case .image:
                 let width = max(30, drag.startFrame.width + dx)
                 frame.size = CGSize(width: width, height: width * drag.startFrame.height / max(1, drag.startFrame.width))
+            case .anchor, .widget:
+                frame.size.width = max(160, drag.startFrame.width + dx)
+                if element.anchor?.kind == .preview {
+                    frame.size.height = max(150, drag.startFrame.height + dy)
+                }
             case .text:
                 var probe = element
                 probe.width = max(60, drag.startFrame.width + dx)
@@ -349,9 +455,11 @@ final class ElementController: NSObject, UITextViewDelegate {
               let pageView = host.elementPageView(selected.page), let view = pageView.elementView(selected.id) else { return }
         if isEditing { return }
         editing = Editing(page: selected.page, id: selected.id, before: before ?? elements(selected.page), name: name)
+        editingChanged?(true)
         host.elementHideMenu()
         // 도구 막대가 이 상자의 글꼴·색·유리 설정을 보여 줌
         tools?.adopt(element)
+        tools?.finishPlacement()
         let textView = view.beginEditing(delegate: self, renderScale: renderScale)
         updateSelectionFrame()
         textView.becomeFirstResponder()
@@ -361,6 +469,7 @@ final class ElementController: NSObject, UITextViewDelegate {
     func endEditing() {
         guard let editing else { return }
         self.editing = nil
+        editingChanged?(false)
         let pageView = host?.elementPageView(editing.page)
         let view = pageView?.elementView(editing.id)
         if let textView = view?.textView {
@@ -457,6 +566,21 @@ final class ElementController: NSObject, UITextViewDelegate {
     func menu() -> UIMenu? {
         guard let element = selectedElement, !isEditing else { return nil }
         var items: [UIMenuElement] = []
+        if let anchor = element.anchor {
+            items.append(UIAction(title: "열기", image: UIImage(systemName: "arrow.up.right")) { [weak self] _ in
+                self?.openAnchor?(anchor)
+            })
+            if anchor.kind == .preview, let selected {
+                items.append(UIAction(title: "미리보기 새로 고침", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
+                    self?.host?.elementPageView(selected.page)?.elementView(element.id)?.refreshPreview()
+                })
+            }
+        }
+        if let widget = element.widget, let selected {
+            items.append(UIAction(title: "미니앱 수정", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
+                self?.editWidget?(selected.page, element.id, widget)
+            })
+        }
         if element.hasText {
             items.append(UIAction(title: "글자 고치기", image: UIImage(systemName: "character.cursor.ibeam")) { [weak self] _ in
                 self?.beginEditing()

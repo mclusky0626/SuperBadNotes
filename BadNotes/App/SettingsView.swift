@@ -74,6 +74,7 @@ struct SettingsView: View {
                 Section("모양") {
                     NavigationLink("Liquid Glass 세부 설정") { GlassOpticsSettings() }
                     Button("테마 바꾸기…", action: openTheme)
+                    Toggle("유리 반사에 기기 기울기 반영", isOn: $settings.glassTilt)
                 }
 
                 Section("정보") {

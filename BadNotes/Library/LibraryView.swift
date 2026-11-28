@@ -73,6 +73,8 @@ struct LibraryFolderView: View {
     @State private var moving: LibraryItem?
     @State private var recovering: LibraryItem?
     @State private var dropTarget: URL?
+    @State private var shareItem: FileSharing.Item?
+    @State private var preparingShare = false
 
     private var folder: URL {
         if case .folder(let url) = mode { return url }
@@ -110,6 +112,9 @@ struct LibraryFolderView: View {
         .task(id: library.revision) { await reload() }
         .sheet(isPresented: $showNewNotebook) {
             NewNotebookSheet(folder: folder) { url in onOpen(url) }
+        }
+        .sheet(item: $shareItem) { item in
+            FileShareSheet(item: item)
         }
         .sheet(item: $recovering) { item in
             ChangeCoverSheet(item: item) { style in
@@ -172,6 +177,7 @@ struct LibraryFolderView: View {
                                   onMove: { moving = item },
                                   onCover: { recovering = item },
                                   onExport: { act("PDF로 내보내기") { _ = try library.exportPDF(item) } },
+                                  onShare: { format in share(item, asPDF: format == .pdf) },
                                   onDelete: { deleting = item })
         if item.isFolder {
             NavigationLink(value: item.url) { content }
@@ -321,6 +327,22 @@ struct LibraryFolderView: View {
         }
     }
 
+    private func share(_ item: LibraryItem, asPDF: Bool) {
+        guard !preparingShare else { return }
+        preparingShare = true
+        Task {
+            defer { preparingShare = false }
+            do {
+                let url = item.url
+                shareItem = try await Task.detached(priority: .userInitiated) {
+                    try FileSharing.prepare(url, asPDF: asPDF)
+                }.value
+            } catch {
+                Log.error("공유 파일 준비 실패: \(error.localizedDescription)")
+            }
+        }
+    }
+
     private func importPDFs(_ result: Result<[URL], Error>) {
         switch result {
         case .failure(let error):
@@ -348,6 +370,7 @@ struct LibraryCard: View {
     let onMove: () -> Void
     let onCover: () -> Void
     let onExport: () -> Void
+    let onShare: (NoteFormat) -> Void
     let onDelete: () -> Void
 
     @State private var thumbnail: UIImage?
@@ -416,6 +439,12 @@ struct LibraryCard: View {
         Button("이름 바꾸기", systemImage: "pencil", action: onRename)
         Button("옮기기", systemImage: "folder", action: onMove)
         if !item.isFolder {
+            Menu("공유", systemImage: "square.and.arrow.up") {
+                Button("PDF로 공유") { onShare(.pdf) }
+                if NoteFormat.of(item.url) == .badnote {
+                    Button("BadNotes 원본으로 공유") { onShare(.badnote) }
+                }
+            }
             Button("표지 바꾸기", systemImage: "book.closed", action: onCover)
             if NoteFormat.of(item.url) == .badnote {
                 Button("PDF로 내보내기", systemImage: "square.and.arrow.up", action: onExport)

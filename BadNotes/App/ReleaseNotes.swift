@@ -12,6 +12,18 @@ struct AppRelease: Identifiable {
     var id: String { version }
 
     static let history = [
+        AppRelease(version: "1.6", changes: [
+            Change(icon: "sparkles", title: "AI 노트 분석",
+                   detail: "노트 전체를 요약하고, 손글씨나 이미지 속 글자를 검색하고, 근거 페이지와 함께 답변을 볼 수 있어요."),
+            Change(icon: "note.text", title: "메모지 위에 필기",
+                   detail: "메모지 안에서 시작한 획은 메모지를 옮길 때 함께 움직여요."),
+            Change(icon: "link", title: "앵커와 미니앱",
+                   detail: "다른 노트나 파일을 연결하고, 노트 미리보기에서 페이지를 넘겨요. 체크리스트·타이머·카운터도 넣을 수 있어요."),
+            Change(icon: "drop.halffull", title: "기울기에 반응하는 유리",
+                   detail: "기기를 기울이면 유리펜·글자·메모지의 반사가 움직여요."),
+            Change(icon: "square.and.arrow.up", title: "파일 공유",
+                   detail: "편집기와 서재에서 PDF나 BadNotes 원본을 공유할 수 있어요.")
+        ]),
         AppRelease(version: "1.5.3", changes: [
             Change(icon: "slider.horizontal.3", title: "Liquid Glass 세부 설정",
                    detail: "유리펜, 메모지·상자, 글자마다 색수차와 가장자리 굴절을 조절해요."),

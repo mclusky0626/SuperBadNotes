@@ -39,6 +39,7 @@ final class NoteDocument {
 
     var title: String { url.deletingPathExtension().lastPathComponent }
     var pageCount: Int { pdf.pageCount }
+    @ObservationIgnored private(set) var contentRevision = 0
     var hasUnsavedChanges: Bool { !dirty.isEmpty || !pendingAppends.isEmpty || pendingBoardSize != nil }
     /// 노트북이면 종이 정보 (PDF 키워드에서 읽음). 그냥 PDF면 nil
     @ObservationIgnored private(set) var paperSpec: PaperSpec?
@@ -177,7 +178,7 @@ final class NoteDocument {
     /// 화이트보드에서 처음 보여 줄 곳: 필기·요소가 있는 영역 (없으면 nil)
     func contentBounds(page: Int) -> CGRect? {
         var rect = drawings[page]?.bounds ?? .null
-        for element in elementsByPage[page] ?? [] { rect = rect.union(element.frame) }
+        for element in elementsByPage[page] ?? [] { rect = rect.union(element.visualBounds) }
         return rect.isNull || rect.isEmpty ? nil : rect
     }
 
@@ -214,6 +215,7 @@ final class NoteDocument {
     }
 
     private func markChanged(_ page: Int) {
+        contentRevision += 1
         if isBoard { boardMapRevision += 1 }
         revision[page, default: 0] += 1
         dirty.insert(page)
@@ -256,6 +258,7 @@ final class NoteDocument {
         renderLock.write {
             pdf.insert(page, at: pdf.pageCount)
         }
+        contentRevision += 1
         pendingAppends.append(data)
         if dirtySince == nil { dirtySince = Date() }
         if !isSaving { saveState = .pending }

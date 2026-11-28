@@ -158,10 +158,21 @@ final class InkToolState {
         didSet {
             guard tool != oldValue else { return }
             previousTool = oldValue
+            placementArmed = tool.places
             if tool == .pen || tool == .highlighter { inkTool = tool }
             save()
         }
     }
+    /// 놓기 도구는 한 번 사용하면 다시 고를 때까지 대기한다.
+    var placementArmed = false
+
+    func selectTool(_ selected: Tool) {
+        tool = selected
+        placementArmed = selected.places
+    }
+
+    func finishPlacement() { placementArmed = false }
+
     /// 직전 도구 (Apple Pencil 두 번 탭으로 오갈 때)
     private(set) var previousTool: Tool = .pen
     /// 마지막으로 쓴 펜/형광펜. 색·굵기 칸이 이걸 따라감
@@ -321,7 +332,7 @@ final class InkToolState {
             stickyGlass = element.usesGlass
             if element.usesGlass { stickyGlassClear = element.glassClear }
             if tool != .sticky { tool = .sticky }
-        case .image:
+        case .image, .anchor, .widget:
             break
         }
     }
@@ -368,6 +379,7 @@ final class InkToolState {
               let s = try? JSONDecoder().decode(Stored.self, from: data) else { return }
         loading = true
         tool = s.tool
+        placementArmed = false
         inkTool = s.inkTool
         penStyle = s.penStyle
         eraserMode = s.eraserMode

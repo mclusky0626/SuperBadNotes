@@ -213,6 +213,11 @@ nonisolated enum PDFInkWriter {
                 if read.elements.count != elements.count {
                     throw WriteError.verifyFailed("\(index + 1)쪽 요소 수 \(read.elements.count) ≠ \(elements.count)")
                 }
+                for (saved, original) in zip(read.elements, elements) where original.attachedInk != nil {
+                    guard saved.attachedInk == original.attachedInk, saved.memoDrawing != nil else {
+                        throw WriteError.verifyFailed("\(index + 1)쪽 메모지 필기를 읽을 수 없음")
+                    }
+                }
                 let missing = Set(elements.compactMap(\.imageID)).subtracting(read.images.keys)
                 if !missing.isEmpty {
                     throw WriteError.verifyFailed("\(index + 1)쪽 사진 \(missing.count)장이 빠짐")

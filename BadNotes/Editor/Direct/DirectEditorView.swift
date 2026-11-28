@@ -82,7 +82,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
 
     private enum Action {
         case none
-        case drawing(PageView)
+        case drawing(PageView, memo: UUID?)
         case erasing(PageView, before: PKDrawing, last: CGPoint)
         case lassoing(PageView)
         case moving(PageView, before: PKDrawing, start: CGPoint, indices: [Int])
@@ -92,6 +92,8 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     private var builder: StrokeBuilder?
     private var lassoPoints: [CGPoint] = []
     private var eraseChanged = false
+    private var memoErasers: [(id: UUID, origin: CGPoint, ink: PageInk)] = []
+    private var erasedMemos: [UUID: PageInk] = [:]
     private var selection: (page: Int, indices: [Int])?
 
     init(document: NoteDocument, tools: InkToolState, bridge: EditorBridge) {
@@ -114,6 +116,9 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
 
         let pdf = document.pdf
         elements.host = self
+        elements.editingChanged = { [weak bridge] in bridge?.isEditingElement = $0 }
+        elements.openAnchor = { [weak bridge] anchor in bridge?.anchorRequest = .init(anchor: anchor) }
+        elements.editWidget = { [weak bridge] page, id, widget in bridge?.widgetRequest = .init(id: id, page: page, widget: widget) }
         elements.tools = tools
         if document.isBoard { bookMode = false }
         for index in 0..<pdf.pageCount {
@@ -185,6 +190,11 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         bridge.jumpAction = { [weak self] page in self?.scroll(toPage: page, animated: true) }
         bridge.pageAddedAction = { [weak self] page in self?.pageAdded(page) }
         bridge.insertAction = { [weak self] what in self?.insert(what) }
+        bridge.updateWidgetAction = { [weak self] request, widget in
+            self?.elements.updateWidget(widget, id: request.id, page: request.page)
+        }
+        bridge.finishEditingAction = { [weak self] in self?.elements.endEditing() }
+        bridge.cancelImagePlacementAction = { [weak self] in self?.pendingImage = nil }
         bridge.turnAction = { [weak self] delta in self?.turn(by: delta) }
         bridge.zoomAction = { [weak self] percent in self?.setZoom(percent: percent) }
 
@@ -728,6 +738,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         updateInsets()
         wetView.refresh()
         elements.updateSelectionFrame()
+        loadVisibleCardPreviews(in: scrollView)
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
@@ -743,9 +754,16 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         defer { updateBoardMap() }
         updateCurrentPage()
+        loadVisibleCardPreviews(in: scrollView)
         if wetView.hasContent { wetView.refresh() }
         if selection != nil || elements.selected != nil { editMenu?.dismissMenu() }
         updateChromeVisibility()
+    }
+
+    private func loadVisibleCardPreviews(in scroll: UIScrollView) {
+        for page in pageViews where !page.isHidden && scroll.bounds.intersects(page.convert(page.bounds, to: scroll)) {
+            page.loadVisibleCardPreviews()
+        }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
@@ -762,6 +780,9 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     private func updateCurrentPage() {
         if bookMode {
             guard rows.indices.contains(currentRow) else { return }
+            for index in rows[currentRow] where pageViews.indices.contains(index) {
+                pageViews[index].loadVisibleCardPreviews()
+            }
             let page = rows[currentRow].first ?? 0
             if bridge.page != page { bridge.page = page }
             let atEnd = currentRow == rows.count - 1
@@ -862,6 +883,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     private func inputBegan(_ touch: UITouch, _ event: UIEvent) -> Bool {
         guard let pageView = pageView(at: touch.location(in: contentView)) else { return false }
         let location = touch.location(in: pageView)
+        if touch.type != .pencil, elements.hit(location, page: pageView.index)?.isCard == true { return false }
         // 고치는 중인 글상자 안은 글상자가 받음 (펜슬 손글씨 입력 포함)
         if elements.isEditing {
             if elements.isInsideEditing(location, page: pageView.index) { return false }
@@ -887,12 +909,18 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
             var newBuilder = tools.makeStrokeBuilder(startTime: touch.timestamp)
             for sample in samples(touch, event, in: pageView) { newBuilder.add(sample) }
             builder = newBuilder
-            action = .drawing(pageView)
+            let memo = elements.memo(at: location, page: pageView.index)?.id
+            action = .drawing(pageView, memo: memo)
             wetView.setActive(newBuilder.makeStroke(), page: pageView)
 
         case .eraser:
             clearSelection()
             eraseChanged = false
+            erasedMemos = [:]
+            memoErasers = elements.elements(pageView.index).compactMap { memo in
+                guard let drawing = memo.memoDrawing else { return nil }
+                return (memo.id, memo.frame.origin, PageInk(drawing: drawing))
+            }
             action = .erasing(pageView, before: pageView.ink.currentDrawing(), last: location)
             erase(on: pageView, from: location, through: [])
             wetView.setEraser(center: location, radius: tools.eraserRadius, page: pageView)
@@ -920,7 +948,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
 
     private func inputMoved(_ touch: UITouch, _ event: UIEvent) {
         switch action {
-        case .drawing(let pageView):
+        case .drawing(let pageView, _):
             guard builder != nil else { return }
             for sample in samples(touch, event, in: pageView) { builder?.add(sample) }
             let predicted = samples(touch, event, in: pageView, predicted: true)
@@ -951,7 +979,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         action = .none
 
         switch finished {
-        case .drawing(let pageView):
+        case .drawing(let pageView, let memo):
             defer {
                 builder = nil
                 wetView.setActive(nil, page: nil)
@@ -963,6 +991,10 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
                 finalBuilder = straight
             }
             guard let stroke = finalBuilder.makeStroke() else { return }
+            if let memo {
+                elements.appendMemoStroke(stroke, id: memo, page: pageView.index)
+                return
+            }
             let before = pageView.ink.currentDrawing()
             var after = before
             after.strokes.append(stroke)
@@ -977,14 +1009,26 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
                 if points.contains(where: { $0 != last }) { erase(on: pageView, from: last, through: points) }
             }
             wetView.setEraser(center: nil, radius: 0, page: nil)
-            guard eraseChanged else { return }
+            defer {
+                memoErasers.removeAll()
+                erasedMemos.removeAll()
+            }
+            guard eraseChanged || !erasedMemos.isEmpty else { return }
             if cancelled {
-                pageView.invalidateInk(pageView.ink.replace(with: before))
+                if eraseChanged { pageView.invalidateInk(pageView.ink.replace(with: before)) }
+                for element in elements.elements(pageView.index) where erasedMemos[element.id] != nil {
+                    pageView.elementView(element.id)?.updateMemoInk(element.memoDrawing)
+                }
                 return
             }
-            let after = pageView.ink.currentDrawing()
-            document.update(after, page: pageView.index)
-            registerUndo(previous: before, current: after, page: pageView.index, name: "지우기")
+            history.beginUndoGrouping()
+            if eraseChanged {
+                let after = pageView.ink.currentDrawing()
+                document.update(after, page: pageView.index)
+                registerUndo(previous: before, current: after, page: pageView.index, name: "지우기")
+            }
+            elements.commitMemoErasure(erasedMemos, page: pageView.index)
+            history.endUndoGrouping()
 
         case .lassoing(let pageView):
             wetView.setLasso([], page: nil)
@@ -1031,10 +1075,23 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     private func erase(on pageView: PageView, from start: CGPoint, through points: [CGPoint]) {
         let sweep = StrokeEditing.Sweep(from: start, through: points, radius: tools.eraserRadius)
         let dirty = pageView.ink.erase(sweep, partial: tools.eraserMode == .partial, highlightersOnly: tools.eraserHighlighterOnly)
-        guard !dirty.isNull else { return }
-        wetView.discardErasedSettling(on: pageView)
-        pageView.invalidateInk(dirty)
-        eraseChanged = true
+        if !dirty.isNull {
+            wetView.discardErasedSettling(on: pageView)
+            pageView.invalidateInk(dirty)
+            eraseChanged = true
+        }
+        for memo in memoErasers {
+            let local = StrokeEditing.Sweep(
+                from: CGPoint(x: start.x - memo.origin.x, y: start.y - memo.origin.y),
+                through: points.map { CGPoint(x: $0.x - memo.origin.x, y: $0.y - memo.origin.y) },
+                radius: tools.eraserRadius)
+            let changed = memo.ink.erase(local, partial: tools.eraserMode == .partial,
+                                         highlightersOnly: tools.eraserHighlighterOnly)
+            if !changed.isNull {
+                erasedMemos[memo.id] = memo.ink
+                pageView.elementView(memo.id)?.updateMemoInk(memo.ink)
+            }
+        }
     }
 
     // MARK: 올가미
@@ -1223,7 +1280,9 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
             if touch.type == .pencil { return tools.tool.places }
             // 손가락 필기를 켰으면 손가락도 필기 → 텍스트·올가미 도구에서만, 또는 고른 요소를 다시 누를 때
             if AppSettings.shared.fingerDrawing {
-                return tools.tool.places || tools.tool == .lasso || (elements.selected != nil && elementAt(touch)?.id == elements.selected?.id)
+                let hit = elementAt(touch)
+                return hit?.isCard == true || tools.tool.places || tools.tool == .lasso
+                    || (elements.selected != nil && hit?.id == elements.selected?.id)
             }
             return true
         }
@@ -1258,6 +1317,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         // 방금 펜슬 터치로 입력을 끝낸 그 탭이면 아무것도 안 함
         if CACurrentMediaTime() - editingEndedAt < 0.6 { return }
         if let hit = elements.hit(point, page: pageView.index) {
+            if elements.activateCard(hit, point: point, page: pageView.index) { return }
             pageView.elementView(hit.id)?.animateGlassTap()
             clearSelection()
             if elements.selected?.id == hit.id, hit.hasText {
@@ -1267,16 +1327,22 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
             }
             return
         }
+        guard !tools.tool.places || tools.placementArmed else {
+            if elements.selected != nil { elements.clearSelection() }
+            return
+        }
         switch tools.tool {
         case .text:
             clearSelection()
             elements.clearSelection()
             elements.insertText(at: point, page: pageView.index, pageSize: pageView.bounds.size, fill: tools.textFill)
+            tools.finishPlacement()
             return
         case .sticky:
             clearSelection()
             elements.clearSelection()
             elements.insertSticky(center: point, page: pageView.index, pageSize: pageView.bounds.size)
+            tools.finishPlacement()
             return
         case .image:
             // 누른 자리에 넣을 사진을 고르게 함
@@ -1338,6 +1404,8 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
             elements.insertText(at: CGPoint(x: center.x - width / 2, y: center.y), page: index, pageSize: size, fill: fill)
         case .sticky:
             elements.insertSticky(center: center, page: index, pageSize: size)
+        case .card(let item):
+            elements.insertCard(item, center: center, page: index, pageSize: size)
         case .image(let data):
             Task { [weak self] in
                 let prepared = await Task.detached(priority: .userInitiated) { ElementImages.prepare(data) }.value
@@ -1348,6 +1416,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
                 }
                 self.document.addImage(id: prepared.id, data: prepared.data)
                 self.elements.insertImage(id: prepared.id, size: prepared.size, center: center, page: index, pageSize: size)
+                if self.elements.tools?.tool == .image { self.elements.tools?.finishPlacement() }
             }
         }
     }

@@ -15,9 +15,15 @@ struct EditorChrome: View {
     let bridge: EditorBridge
     let mode: AppSettings.EditMode
     let isBoard: Bool
+    let isBadNote: Bool
     let unreadErrors: Int
     let onClose: () -> Void
     let onAddPage: () -> Void
+    let onShare: (NoteFormat) -> Void
+    let onAnalyze: () -> Void
+    let onNoteAnchor: (Bool) -> Void
+    let onFileAnchor: () -> Void
+    let onWidget: (NoteWidget.Kind) -> Void
     let onPickPhoto: () -> Void
     let onPickFile: () -> Void
     let onTheme: () -> Void
@@ -64,7 +70,9 @@ struct EditorChrome: View {
         .animation(spring, value: optionsID)
     }
 
-    private var showsOptions: Bool { mode == .direct || tools.tool.places }
+    private var showsOptions: Bool {
+        tools.tool.places ? (tools.placementArmed || bridge.isEditingElement) : mode == .direct
+    }
 
     private var optionsBar: some View {
         ToolOptionsBar(tools: tools, bridge: bridge, onPickPhoto: onPickPhoto, onPickFile: onPickFile)
@@ -112,10 +120,10 @@ struct EditorChrome: View {
     }
 
     private func toolButton(_ tool: InkToolState.Tool) -> some View {
-        let selected = tools.tool == tool
+        let selected = tools.tool == tool && (!tool.places || tools.placementArmed)
         let icon = tool == .pen ? tools.penStyle.icon : (tool == .eraser ? tools.eraserMode.icon : tool.icon)
         return Button {
-            withAnimation(spring) { tools.tool = tool }
+            withAnimation(spring) { tools.selectTool(tool) }
         } label: {
             Image(systemName: icon)
                 .font(.system(size: 18, weight: .semibold))
@@ -150,6 +158,25 @@ struct EditorChrome: View {
 
     private var moreMenu: some View {
         Menu {
+            Button("AI 노트 분석", systemImage: "sparkles", action: onAnalyze)
+            Menu("공유", systemImage: "square.and.arrow.up") {
+                Button("PDF로 공유") { onShare(.pdf) }
+                if isBadNote {
+                    Button("BadNotes 원본으로 공유") { onShare(.badnote) }
+                }
+            }
+            Menu("삽입", systemImage: "plus.rectangle") {
+                Section("앵커") {
+                    Button("노트 링크", systemImage: "link") { onNoteAnchor(false) }
+                    Button("노트 미리보기", systemImage: "book.pages") { onNoteAnchor(true) }
+                    Button("파일 링크", systemImage: "doc") { onFileAnchor() }
+                }
+                Section("미니앱") {
+                    ForEach(NoteWidget.Kind.allCases) { kind in
+                        Button(kind.title, systemImage: kind.icon) { onWidget(kind) }
+                    }
+                }
+            }
             if !isBoard {
                 Section("페이지 보기") {
                     Toggle(isOn: $settings.pageTurn) { Label("책처럼 넘기기", systemImage: "book.pages") }

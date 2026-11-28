@@ -13,9 +13,12 @@ import UniformTypeIdentifiers
 
 struct EditorScreen: View {
     @Environment(ThemeStore.self) private var themes
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let note: NoteDocument
     let onClose: () -> Void
+    let onOpenAnchor: (URL) -> Void
     let onTheme: () -> Void
     let onSettings: () -> Void
     let onLog: () -> Void
@@ -27,7 +30,38 @@ struct EditorScreen: View {
     @State private var jumpText = ""
     @State private var showPhotos = false
     @State private var photoItem: PhotosPickerItem?
-    @State private var showImageFiles = false
+    @State private var showFileImporter = false
+    @State private var importKind = ImportKind.image
+    @State private var shareItem: FileSharing.Item?
+    @State private var showAnalysis = false
+    @State private var analysisCache = NoteAnalysisCache()
+    @State private var preparingShare = false
+    @State private var cardSheet: CardSheet?
+    @State private var motionActive = false
+
+    private enum ImportKind {
+        case image, anchor
+
+        var types: [UTType] { self == .image ? [.image] : [.item] }
+    }
+
+    private enum CardSheet: Identifiable {
+        case notes(Bool)
+        case newWidget(NoteWidget.Kind)
+        case editWidget(EditorBridge.WidgetRequest)
+        case file(URL)
+
+        var id: String {
+            switch self {
+            case .notes(let embedded): "notes-\(embedded)"
+            case .newWidget(let kind): kind.rawValue
+            case .editWidget(let request): request.id.uuidString
+            case .file(let url): url.absoluteString
+            }
+        }
+    }
+
+    private var usesTilt: Bool { settings.glassTilt && !reduceMotion && scenePhase == .active }
     var log = AppLog.shared
 
     /// 처음 보여 줄 페이지: 마지막으로 보던 곳, 처음 여는 노트북이면 표지 다음 장
@@ -60,10 +94,15 @@ struct EditorScreen: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel("도구 막대 보기")
             } else {
-                EditorChrome(tools: tools, bridge: bridge, mode: settings.editMode, isBoard: note.isBoard,
+                EditorChrome(tools: tools, bridge: bridge, mode: settings.editMode, isBoard: note.isBoard, isBadNote: NoteFormat.of(note.url) == .badnote,
                              unreadErrors: log.unreadErrors,
-                             onClose: onClose, onAddPage: addPage,
-                             onPickPhoto: { showPhotos = true }, onPickFile: { showImageFiles = true },
+                             onClose: onClose, onAddPage: addPage, onShare: share,
+                             onAnalyze: { bridge.finishEditing(); showAnalysis = true },
+                             onNoteAnchor: { cardSheet = .notes($0) },
+                             onFileAnchor: { presentImporter(.anchor) },
+                             onWidget: { cardSheet = .newWidget($0) },
+                             onPickPhoto: { bridge.cancelImagePlacement(); showPhotos = true },
+                             onPickFile: { bridge.cancelImagePlacement(); presentImporter(.image) },
                              onTheme: onTheme, onSettings: onSettings, onLog: onLog)
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { topBarHeight = $0 }
                     .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.96, anchor: .top)))
@@ -107,12 +146,50 @@ struct EditorScreen: View {
         .animation(.spring(response: 0.38, dampingFraction: 0.82), value: bridge.chromeHidden)
         .animation(.spring(response: 0.35, dampingFraction: 0.75), value: bridge.atLastPage)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: bridge.isBook)
+        .onChange(of: usesTilt, initial: true) { _, active in
+            guard motionActive != active else { return }
+            motionActive = active
+            if active { MotionParallax.shared.start() } else { MotionParallax.shared.stop() }
+        }
+        .onDisappear {
+            if motionActive { MotionParallax.shared.stop(); motionActive = false }
+        }
+        .onChange(of: bridge.anchorRequest?.id) { _, _ in
+            if let anchor = bridge.anchorRequest?.anchor { open(anchor) }
+        }
+        .onChange(of: bridge.widgetRequest?.id) { _, _ in
+            if let request = bridge.widgetRequest {
+                cardSheet = .editWidget(request)
+                bridge.widgetRequest = nil
+            }
+        }
+        .sheet(item: $cardSheet) { sheet in
+            switch sheet {
+            case .notes(let embedded):
+                ChooseNoteAnchor(source: note.url, embedded: embedded, select: insertAnchor)
+            case .newWidget(let kind):
+                EditNoteWidget(widget: NoteWidget(kind: kind, title: kind.title), save: insertWidget)
+            case .editWidget(let request):
+                EditNoteWidget(widget: request.widget) { bridge.updateWidgetAction?(request, $0) }
+            case .file(let url):
+                OpenAnchorFile(url: url)
+            }
+        }
         .onChange(of: bridge.page) { _, page in ReadingPosition.set(page, for: note.url) }
         .onChange(of: bridge.imageRequest) { _, _ in showPhotos = true }
         .onChange(of: bridge.jumpRequest) { _, _ in
             guard bridge.pageCount > 0 else { return }
             jumpText = ""
             showJump = true
+        }
+        .sheet(isPresented: $showAnalysis) {
+            NoteAnalysisView(note: note, cache: analysisCache) { page in
+                showAnalysis = false
+                bridge.jump(to: page)
+            }
+        }
+        .sheet(item: $shareItem) { item in
+            FileShareSheet(item: item)
         }
         .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { _, item in
@@ -126,21 +203,8 @@ struct EditorScreen: View {
                 photoItem = nil
             }
         }
-        .fileImporter(isPresented: $showImageFiles, allowedContentTypes: [.image], allowsMultipleSelection: false) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                do {
-                    bridge.insert(.image(try Data(contentsOf: url)))
-                } catch {
-                    log.error("이미지 파일을 읽지 못함: \(error.localizedDescription)")
-                }
-            case .failure(let error):
-                log.error("파일 선택 실패: \(error.localizedDescription)")
-            }
-        }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: importKind.types,
+                      allowsMultipleSelection: false, onCompletion: importFile)
         .alert("페이지 이동", isPresented: $showJump) {
             TextField("1 ~ \(bridge.pageCount)", text: $jumpText).keyboardType(.numberPad)
             Button("이동") {
@@ -175,6 +239,86 @@ struct EditorScreen: View {
             PencilKitEditor(document: note, bridge: bridge, initialPage: initialPage,
                             fingerDrawing: settings.fingerDrawing, twoUp: settings.twoUpLandscape,
                             zoomLocked: settings.zoomLocked, insets: insets)
+        }
+    }
+
+    private func presentImporter(_ kind: ImportKind) {
+        importKind = kind
+        showFileImporter = true
+    }
+
+    private func importFile(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let error):
+            log.error("파일을 선택하지 못했어요: \(error.localizedDescription)")
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            switch importKind {
+            case .anchor:
+                Task {
+                    do {
+                        let anchor = try await Task.detached(priority: .userInitiated) { try NoteAnchor.copyFile(url) }.value
+                        insertAnchor(anchor)
+                    } catch { log.error("앵커 파일을 가져오지 못했어요: \(error.localizedDescription)") }
+                }
+            case .image:
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    bridge.insert(.image(try Data(contentsOf: url)))
+                } catch {
+                    log.error("이미지 파일을 읽지 못했어요: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func insertAnchor(_ anchor: NoteAnchor) {
+        let preview = anchor.kind == .preview
+        var card = PageElement(kind: .anchor, x: 0, y: 0, width: preview ? 270 : 230, height: preview ? 320 : 83)
+        card.anchor = anchor
+        bridge.insert(.card(card))
+    }
+
+    private func insertWidget(_ widget: NoteWidget) {
+        let height = widget.kind == .checklist
+            ? NoteCardView.header + NoteCardView.row * CGFloat(max(widget.entries.count, 1)) + 8 : 100
+        var card = PageElement(kind: .widget, x: 0, y: 0, width: 235, height: height)
+        card.widget = widget
+        bridge.insert(.card(card))
+    }
+
+    private func open(_ anchor: NoteAnchor) {
+        guard let url = anchor.resolve() else {
+            log.error("연결된 파일을 찾을 수 없어요: \(anchor.title)")
+            return
+        }
+        if anchor.kind == .file { cardSheet = .file(url) }
+        else {
+            bridge.finishEditing()
+            onOpenAnchor(url)
+        }
+    }
+
+    private func share(_ format: NoteFormat) {
+        guard !preparingShare else { return }
+        preparingShare = true
+        bridge.finishEditing()
+        Task {
+            defer { preparingShare = false }
+            await note.flush(reason: "공유")
+            guard !note.hasUnsavedChanges else {
+                Log.error("공유 실패: 변경 사항을 저장하지 못했어요. 다시 시도해 주세요.")
+                return
+            }
+            do {
+                let source = note.url
+                shareItem = try await Task.detached(priority: .userInitiated) {
+                    try FileSharing.prepare(source, asPDF: format == .pdf)
+                }.value
+            } catch {
+                Log.error("공유 파일 준비 실패: \(error.localizedDescription)")
+            }
         }
     }
 
