@@ -52,6 +52,50 @@ final class ElementView: UIView {
     var picture: CGImage? { image }
     private var glass: GlassShapeHost?
     private var gel: GelMemoSurface?
+    private var gelContent: UIView?
+    private var contentRoot: UIView { gelContent ?? self }
+    private var gelSelected = false
+    private var inkHeld = false
+    private var gelPose: CGAffineTransform?
+    var pageToLocal: CGAffineTransform {
+        (gelPose ?? CGAffineTransform(translationX: frame.minX, y: frame.minY)).inverted()
+    }
+
+    func setGelSelected(_ selected: Bool) {
+        gelSelected = selected
+        guard let gel else { return }
+        gel.paused = selected || inkHeld
+        if selected {
+            // Present an upright, stationary editing rectangle at the current location.
+            var origin = CGPoint(x: center.x - bounds.midX, y: center.y - bounds.midY)
+            if let page = placement?.scene.bounds {
+                origin.x = min(max(page.minX, page.maxX - bounds.width), max(page.minX, origin.x))
+                origin.y = min(max(page.minY, page.maxY - bounds.height), max(page.minY, origin.y))
+            }
+            displayGelPose(CGAffineTransform(translationX: origin.x, y: origin.y))
+        }
+    }
+
+    func holdGelForInk(_ held: Bool) {
+        inkHeld = held
+        gel?.paused = gelSelected || held
+    }
+
+    private func displayGelPose(_ pose: CGAffineTransform) {
+        gelPose = pose
+        let midpoint = CGPoint(x: bounds.midX, y: bounds.midY)
+        center = midpoint.applying(pose)
+        let local = pose.concatenating(CGAffineTransform(translationX: -frame.minX, y: -frame.minY))
+        gelContent?.center = midpoint.applying(local)
+        gelContent?.transform = CGAffineTransform(a: local.a, b: local.b, c: local.c, d: local.d, tx: 0, ty: 0)
+        gel?.surfacePose = local
+        placement?.liquidPose = pose
+    }
+
+    func containsGel(_ point: CGPoint) -> Bool {
+        gel?.containsSurface(CGPoint(x: point.x-frame.minX, y: point.y-frame.minY)) ?? false
+    }
+
     private let placement: GlassPlacement?
     private let darkPaper: Bool
     /// 유리 글자: 글자 모양으로 오려 낸 진짜 유리
@@ -86,8 +130,17 @@ final class ElementView: UIView {
         let imageChanged = newImage !== image
         element = new
         image = newImage
-        frame = new.frame
-        placement?.rect = frame
+        if !old.isGelMemo || !new.isGelMemo || old.frame != new.frame {
+            if old.isGelMemo {
+                transform = .identity
+                gelContent?.transform = .identity
+                gel?.surfacePose = .identity
+                gelPose = nil
+                placement?.liquidPose = nil
+            }
+            frame = new.frame
+        }
+        placement?.rect = new.frame
         var moved = old
         moved.frame = new.frame
         if moved == new && old.frame.size == new.frame.size && !imageChanged {
@@ -97,7 +150,7 @@ final class ElementView: UIView {
         if new.isCard, old.isCard, old.anchor == new.anchor {
             let materialChanged = (old.usesGlass, old.glassClear, old.glassTint, old.fillColor)
                 != (new.usesGlass, new.glassClear, new.glassTint, new.fillColor)
-            updatePanel(force: materialChanged)
+            updatePanel(force: materialChanged || old.contentOnly != new.contentOnly)
             updateCard()
         } else if old.attachedInk != new.attachedInk, moved.withoutMemoInk == new.withoutMemoInk,
                   old.frame.size == new.frame.size, !imageChanged {
@@ -117,6 +170,13 @@ final class ElementView: UIView {
 
     /// 끄는 동안: 크기만 바꿔 보여 줌 (타일은 손 뗄 때 다시 그림)
     func preview(frame newFrame: CGRect) {
+        if gel != nil {
+            transform = .identity
+            gelContent?.transform = .identity
+            gel?.surfacePose = .identity
+            gelPose = nil
+            placement?.liquidPose = nil
+        }
         frame = newFrame
         placement?.rect = frame
         updatePanel()
@@ -136,19 +196,18 @@ final class ElementView: UIView {
         }
     }
 
-    func stirLiquid(at point: CGPoint) { gel?.stir(at: point) }
-    func endStirring() { gel?.endStir() }
-    func stretchGel(_ point: CGPoint) { gel?.stretch(point) }
-    func releaseGel(cancelled: Bool) { gel?.release(cancelled: cancelled) }
+    func stirLiquid(at pagePoint: CGPoint) {
+        gel?.stir(at: pagePoint.applying(pageToLocal), pagePoint: pagePoint)
+    }
+    func endStirring(cancelled: Bool) { gel?.endStir(cancelled: cancelled) }
     func resetGelShape() { gel?.resetShape() }
 
-    private func applyGelDistortion(_ transform: CGAffineTransform) {
-        for view in [tiles as UIView?, glyphGlass, memoTiles, memoGlass] {
-            view?.layer.setAffineTransform(transform)
-        }
-    }
-
     private func updatePanel(force: Bool = false) {
+        if element.contentOnly {
+            glass?.removeFromSuperview()
+            glass = nil
+            return
+        }
         if element.isGelMemo {
             glass?.removeFromSuperview()
             glass = nil
@@ -158,18 +217,30 @@ final class ElementView: UIView {
                 surface = gel
             } else {
                 surface = GelMemoSurface(tint: element.fillColor.uiColor, strength: strength, clear: element.glassClear, placement: placement)
-                surface.distortInk = { [weak self] transform in self?.applyGelDistortion(transform) }
+                surface.displayPose = { [weak self] pose in self?.displayGelPose(pose) }
                 insertSubview(surface, at: 0)
                 gel = surface
+                let content = UIView(frame: bounds)
+                content.isUserInteractionEnabled = false
+                addSubview(content)
+                gelContent = content
+            }
+            if let content = gelContent, content.bounds.size != bounds.size {
+                content.bounds = bounds
+                content.center = CGPoint(x: bounds.midX, y: bounds.midY)
             }
             if force { surface.setMaterial(tint: element.fillColor.uiColor, strength: strength, clear: element.glassClear) }
+            surface.paused = gelSelected || inkHeld
+            let pageBounds = placement?.scene.bounds ?? superview?.bounds ?? .zero
+            surface.configure(frame: element.frame, page: pageBounds, pinned: element.gelPinned, viscosity: element.gelViscosity)
             surface.fit(bounds)
             return
         }
         if let gel {
             gel.removeFromSuperview()
             self.gel = nil
-            applyGelDistortion(.identity)
+            gelContent?.removeFromSuperview()
+            gelContent = nil
         }
         if !force, let glass, glass.frame == bounds.insetBy(dx: -1, dy: -1).integral { return }
         guard element.usesGlass, var mark = GlassMark(
@@ -231,11 +302,10 @@ final class ElementView: UIView {
         let view = TiledView(frame: CGRect(origin: .zero, size: size),
                              renderer: ElementTileRenderer(element: element, image: image))
         view.isHidden = textView != nil && !element.glassText
-        addSubview(view)
+        contentRoot.addSubview(view)
         tiles = view
         updateGlyphs()
         updateMemoInk(element.memoDrawing)
-        gel?.syncInk()
     }
 
     private func updateCard() {
@@ -324,16 +394,15 @@ final class ElementView: UIView {
         let frame = strokes.reduce(CGRect.null) { $0.union($1.bounds) }.insetBy(dx: -2, dy: -2).integral
         if !frame.isEmpty, !frame.isNull {
             let view = TiledView(frame: frame, renderer: MemoInkTiles(ink: ink, origin: frame.origin))
-            addSubview(view)
+            contentRoot.addSubview(view)
             memoTiles = view
         }
         let marks = strokes.compactMap { GlassMark(stroke: $0) }
         if !marks.isEmpty {
             let glass = GlassShapeHost(marks: marks, placement: placement, surface: .pen)
-            addSubview(glass)
+            contentRoot.addSubview(glass)
             memoGlass = glass
         }
-        gel?.syncInk()
     }
 
     private func updateGlyphs() {
@@ -348,7 +417,7 @@ final class ElementView: UIView {
         if let glyphGlass { glyphGlass.update([mark]) }
         else {
             let host = GlassShapeHost(marks: [mark], placement: placement, surface: .glyph)
-            if let textView { insertSubview(host, belowSubview: textView) } else { addSubview(host) }
+            if let textView, contentRoot === self { insertSubview(host, belowSubview: textView) } else { contentRoot.addSubview(host) }
             glyphGlass = host
         }
     }

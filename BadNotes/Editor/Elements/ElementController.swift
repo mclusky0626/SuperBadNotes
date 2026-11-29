@@ -36,7 +36,6 @@ final class ElementController: NSObject, UITextViewDelegate {
         var page: Int
         var id: UUID
         var resize: Bool
-        let stretchGel: Bool
         var start: CGPoint
         var startFrame: CGRect
         var before: [PageElement]
@@ -56,7 +55,11 @@ final class ElementController: NSObject, UITextViewDelegate {
     var openAnchor: ((NoteAnchor) -> Void)?
     var editWidget: ((Int, UUID, NoteWidget) -> Void)?
     var editWeb: ((Int, UUID, NoteAnchor) -> Void)?
-    private var activeWeb: (selection: Selected, anchor: NoteAnchor, browser: InlineWebCard)?
+    private var webCards: [Int: [UUID]] = [:]
+    private var browsers: [UUID: InlineWebCard] = [:]
+    var hidesWebDuringPageTurn = false {
+        didSet { webViewport?.isHidden = hidesWebDuringPageTurn }
+    }
     private var webViewport: WebCardViewport?
     private(set) var selected: Selected?
     private var stirring: Selected?
@@ -81,16 +84,26 @@ final class ElementController: NSObject, UITextViewDelegate {
         selected.flatMap { element($0.id, page: $0.page) }
     }
 
-    /// 그 자리 맨 위 요소
+    private func editingFrame(_ element: PageElement, page: Int) -> CGRect {
+        guard element.isGelMemo, let view = host?.elementPageView(page)?.elementView(element.id) else { return element.frame }
+        return view.frame
+    }
+
     func hit(_ point: CGPoint, page: Int) -> PageElement? {
         let slop = 6 / max(host?.elementZoom(on: page) ?? 1, 0.01)
-        return elements(page).last { $0.frame.insetBy(dx: -slop, dy: -slop).contains(point) }
+        return elements(page).last {
+            if $0.isGelMemo, let view = host?.elementPageView(page)?.elementView($0.id) { return view.containsGel(point) }
+            return $0.frame.insetBy(dx: -slop, dy: -slop).contains(point)
+        }
     }
 
     func memo(at point: CGPoint, page: Int) -> PageElement? {
-        guard let top = elements(page).last(where: { $0.frame.contains(point) }),
-              top.kind == .sticky,
-              UIBezierPath(roundedRect: top.frame, cornerRadius: top.cornerRadius).contains(point) else { return nil }
+        let top = elements(page).last {
+            if $0.isGelMemo, let view = host?.elementPageView(page)?.elementView($0.id) { return view.containsGel(point) }
+            return $0.frame.contains(point)
+        }
+        guard let top, top.kind == .sticky, top.isGelMemo ||
+                UIBezierPath(roundedRect: top.frame, cornerRadius: top.cornerRadius).contains(point) else { return nil }
         return top
     }
 
@@ -105,7 +118,7 @@ final class ElementController: NSObject, UITextViewDelegate {
         if selected == Selected(page: page, id: memo.id) {
             let border = min(18 / max(0.01, host?.elementZoom(on: page) ?? 1),
                              min(memo.width, memo.height) / 4)
-            if !memo.frame.insetBy(dx: border, dy: border).contains(point) { return nil }
+            if !editingFrame(memo, page: page).insetBy(dx: border, dy: border).contains(point) { return nil }
         }
         return memo
     }
@@ -127,12 +140,12 @@ final class ElementController: NSObject, UITextViewDelegate {
               let pageView = host?.elementPageView(page) else { return false }
         if onHandle(point, pageView: pageView) { return true }
         let slop = 8 / max(host?.elementZoom(on: page) ?? 1, 0.01)
-        return element.frame.insetBy(dx: -slop, dy: -slop).contains(point)
+        return editingFrame(element, page: page).insetBy(dx: -slop, dy: -slop).contains(point)
     }
 
     func isInsideEditing(_ point: CGPoint, page: Int) -> Bool {
         guard let editing, editing.page == page, let element = element(editing.id, page: page) else { return false }
-        return element.frame.insetBy(dx: -10, dy: -10).contains(point)
+        return editingFrame(element, page: page).insetBy(dx: -10, dy: -10).contains(point)
     }
 
     private func onHandle(_ point: CGPoint, pageView: PageView) -> Bool {
@@ -149,13 +162,15 @@ final class ElementController: NSObject, UITextViewDelegate {
         pageView.setElements(document.elements(for: pageView.index), image: { document.image(for: $0) },
                              darkPaper: document.paperSpec?.tone == .dark && !(document.hasCover && pageView.index == 0),
                              animated: animated)
-        if activeWeb?.selection.page == pageView.index { layoutWebCard() }
+        let ids = document.elements(for: pageView.index).filter { $0.anchor?.kind == .web }.map(\.id)
+        webCards[pageView.index] = ids.isEmpty ? nil : ids
+        layoutWebCard()
     }
 
     func updateSelectionFrame() {
         guard let host else { return }
         if let selected, let element = selectedElement, let pageView = host.elementPageView(selected.page) {
-            let frame = drag?.frame ?? element.frame
+            let frame = drag?.frame ?? editingFrame(element, page: selected.page)
             pageView.selectionFrame.showsHandle = !isEditing
             pageView.selectionFrame.show(frame, zoom: host.elementZoom(on: selected.page))
         }
@@ -175,25 +190,34 @@ final class ElementController: NSObject, UITextViewDelegate {
     // MARK: 고르기
 
     func select(_ id: UUID, page: Int, showMenu: Bool = true) {
+        if let old = selected, old != Selected(page: page, id: id) {
+            host?.elementPageView(old.page)?.elementView(old.id)?.setGelSelected(false)
+        }
         if let old = selected, old.page != page {
             host?.elementPageView(old.page)?.selectionFrame.show(nil, zoom: 1)
         }
         selected = Selected(page: page, id: id)
+        layoutWebCard()
+        host?.elementPageView(page)?.elementView(id)?.setGelSelected(true)
         updateSelectionFrame()
         if showMenu { presentMenu() }
     }
 
     func clearSelection() {
         endEditing()
-        if let selected { host?.elementPageView(selected.page)?.selectionFrame.show(nil, zoom: 1) }
+        if let selected, let view = host?.elementPageView(selected.page) {
+            view.elementView(selected.id)?.setGelSelected(false)
+            view.selectionFrame.show(nil, zoom: 1)
+        }
         selected = nil
+        layoutWebCard()
         host?.elementHideMenu()
     }
 
     func presentMenu() {
         guard !isEditing, let selected, let element = selectedElement,
               let pageView = host?.elementPageView(selected.page) else { return }
-        host?.elementShowMenu(element.frame, in: pageView)
+        host?.elementShowMenu(editingFrame(element, page: selected.page), in: pageView)
     }
 
     // MARK: 만들기
@@ -279,11 +303,21 @@ final class ElementController: NSObject, UITextViewDelegate {
     func activateCard(_ element: PageElement, point: CGPoint, page: Int) -> Bool {
         guard element.isCard, element.frame.contains(point) else { return false }
         let x = point.x - element.x, y = point.y - element.y
+        if element.contentOnly {
+            if element.anchor?.kind == .preview {
+                let margin = min(44, element.width / 4)
+                if x < margin || x > element.width - margin {
+                    host?.elementPageView(page)?.elementView(element.id)?.turnPreview(by: x < margin ? -1 : 1)
+                    return true
+                }
+            }
+            return false
+        }
         if y < NoteCardView.header, x > element.width - 42 { return false }
         if let anchor = element.anchor {
             if anchor.kind == .web {
                 guard y >= NoteCardView.header else { return false }
-                openWeb(anchor, id: element.id, page: page)
+                layoutWebCard()
             } else if anchor.kind == .preview, y >= element.height - NoteCardView.footer {
                 let view = host?.elementPageView(page)?.elementView(element.id)
                 if x < 55 { view?.turnPreview(by: -1) }
@@ -333,48 +367,72 @@ final class ElementController: NSObject, UITextViewDelegate {
         commit(after, previous: before, page: page, name: "웹 카드 편집")
     }
 
-    private func openWeb(_ anchor: NoteAnchor, id: UUID, page: Int) {
-        guard let root = host as? UIView else { return }
-        let key = Selected(page: page, id: id)
-        if activeWeb?.selection == key { return }
-        closeWeb()
-        let viewport = WebCardViewport()
-        viewport.clipsToBounds = true
-        let browser = InlineWebCard(anchor: anchor) { [weak self] in self?.closeWeb() }
-        viewport.addSubview(browser)
-        root.addSubview(viewport)
-        webViewport = viewport
-        activeWeb = (key, anchor, browser)
-        layoutWebCard()
+    func layoutWebCard() {
+        guard let host, let root = host as? UIView else { return }
+        let registered = Set(webCards.values.joined())
+        for id in browsers.keys where !registered.contains(id) { removeBrowser(id) }
+        guard !registered.isEmpty else {
+            webViewport?.removeFromSuperview()
+            webViewport = nil
+            return
+        }
+        let visible = root.bounds.inset(by: host.elementWebInsets)
+        webViewport?.frame = visible
+        for pageIndex in webCards.keys.sorted() {
+            guard let page = host.elementPageView(pageIndex), let ids = webCards[pageIndex] else { continue }
+            for id in ids {
+                guard let view = page.elementView(id), let anchor = view.element.anchor else {
+                    removeBrowser(id)
+                    continue
+                }
+                if let browser = browsers[id], browser.anchor != anchor { removeBrowser(id) }
+                let plain = view.element.contentOnly
+                let inset = InlineWebCard.inset
+                let body = plain ? view.bounds : view.bounds.inset(by: UIEdgeInsets(top: NoteCardView.header, left: inset, bottom: inset, right: inset))
+                let rect = view.convert(body, to: root)
+                guard !page.isHidden, !visible.isEmpty, !body.isEmpty, rect.intersects(visible) else {
+                    browsers[id]?.isHidden = true
+                    continue
+                }
+                let viewport: WebCardViewport
+                if let existing = webViewport { viewport = existing }
+                else {
+                    viewport = WebCardViewport(frame: visible)
+                    viewport.clipsToBounds = true
+                    viewport.isHidden = hidesWebDuringPageTurn
+                    root.addSubview(viewport)
+                    webViewport = viewport
+                }
+                let browser: InlineWebCard
+                if let existing = browsers[id] { browser = existing }
+                else {
+                    browser = InlineWebCard(anchor: anchor) { [weak self] in
+                        self?.select(id, page: pageIndex)
+                    }
+                    browsers[id] = browser
+                    viewport.addSubview(browser)
+                }
+                viewport.bringSubviewToFront(browser)
+                browser.isHidden = false
+                if browser.contentOnly != plain { browser.contentOnly = plain }
+                browser.editingEdges = selected?.id == id
+                let local = rect.offsetBy(dx: -visible.minX, dy: -visible.minY)
+                if browser.frame != local { browser.frame = local }
+            }
+        }
     }
 
-    func layoutWebCard() {
-        guard let activeWeb, let viewport = webViewport, let host, let root = host as? UIView else { return }
-        let key = activeWeb.selection
-        guard element(key.id, page: key.page)?.anchor == activeWeb.anchor,
-              let page = host.elementPageView(key.page), let view = page.elementView(key.id) else {
-            closeWeb()
-            return
-        }
-        let viewportFrame = root.bounds.inset(by: host.elementWebInsets)
-        let inset = InlineWebCard.inset
-        let body = view.bounds.inset(by: UIEdgeInsets(top: NoteCardView.header, left: inset, bottom: inset, right: inset))
-        guard viewportFrame.width > 0, viewportFrame.height > 0, body.width > 0, body.height > 0 else {
-            viewport.isHidden = true
-            return
-        }
-        let frame = view.convert(body, to: root)
-        viewport.isHidden = page.isHidden || !frame.intersects(viewportFrame) || frame.width < 155 || frame.height < 75
-        if viewport.frame != viewportFrame { viewport.frame = viewportFrame }
-        let local = frame.offsetBy(dx: -viewportFrame.minX, dy: -viewportFrame.minY)
-        if activeWeb.browser.frame != local { activeWeb.browser.frame = local }
+    private func removeBrowser(_ id: UUID) {
+        guard let browser = browsers.removeValue(forKey: id) else { return }
+        browser.stop()
+        browser.removeFromSuperview()
     }
 
     func closeWeb() {
-        activeWeb?.browser.stop()
+        webCards.removeAll()
+        for id in browsers.keys { removeBrowser(id) }
         webViewport?.removeFromSuperview()
         webViewport = nil
-        activeWeb = nil
     }
 
     func appendMemoStroke(_ stroke: PKStroke, id: UUID, page: Int) {
@@ -384,7 +442,9 @@ final class ElementController: NSObject, UITextViewDelegate {
         var drawing = after[index].memoDrawing ?? PKDrawing()
         var local = stroke
         let frame = after[index].frame
-        local.transform = stroke.transform.concatenating(CGAffineTransform(translationX: -frame.minX, y: -frame.minY))
+        let inverse = host?.elementPageView(page)?.elementView(id)?.pageToLocal
+            ?? CGAffineTransform(translationX: -frame.minX, y: -frame.minY)
+        local.transform = stroke.transform.concatenating(inverse)
         drawing.strokes.append(local)
         after[index].memoDrawing = drawing
         commit(after, previous: before, page: page, name: "메모지 필기")
@@ -403,6 +463,7 @@ final class ElementController: NSObject, UITextViewDelegate {
     func restyleFromTools() {
         guard let tools, let selected, let element = selectedElement else { return }
         var updated = element
+        if element.isGelMemo { updated.frame = editingFrame(element, page: selected.page) }
         switch element.kind {
         case .text:
             updated.font = tools.textFont
@@ -462,16 +523,18 @@ final class ElementController: NSObject, UITextViewDelegate {
     func beginDrag(at point: CGPoint, page: Int, withPencil: Bool = false) -> Bool {
         if !withPencil, !isResizeHandle(at: point, page: page), let memo = liquidToStir(at: point, page: page),
            let view = host?.elementPageView(page)?.elementView(memo.id) {
+            if selected != nil { clearSelection() }
             stirring = Selected(page: page, id: memo.id)
-            view.stirLiquid(at: CGPoint(x: point.x - view.frame.minX, y: point.y - view.frame.minY))
+            view.stirLiquid(at: point)
             return true
         }
         guard !isEditing, let selected, selected.page == page, let element = selectedElement,
               let pageView = host?.elementPageView(page) else { return false }
         let resize = onHandle(point, pageView: pageView)
         guard resize || grabs(point, page: page) else { return false }
-        drag = Drag(page: page, id: element.id, resize: resize, stretchGel: resize && element.isGelMemo, start: point, startFrame: element.frame,
-                    before: elements(page), frame: element.frame)
+        let frame = editingFrame(element, page: page)
+        drag = Drag(page: page, id: element.id, resize: resize, start: point, startFrame: frame,
+                    before: elements(page), frame: frame)
         // 옆 페이지로 넘어가도 가려지지 않게 이 페이지를 맨 앞으로
         if let pageView = host?.elementPageView(page) { pageView.superview?.bringSubviewToFront(pageView) }
         host?.elementHideMenu()
@@ -481,17 +544,13 @@ final class ElementController: NSObject, UITextViewDelegate {
     func moveDrag(to point: CGPoint) {
         if let stirring {
             if let view = host?.elementPageView(stirring.page)?.elementView(stirring.id) {
-                view.stirLiquid(at: CGPoint(x: point.x - view.frame.minX, y: point.y - view.frame.minY))
+                view.stirLiquid(at: point)
             }
             return
         }
         guard var drag, let pageView = host?.elementPageView(drag.page),
               let element = drag.before.first(where: { $0.id == drag.id }) else { return }
         let dx = point.x - drag.start.x, dy = point.y - drag.start.y
-        if drag.stretchGel {
-            pageView.elementView(drag.id)?.stretchGel(CGPoint(x: dx, y: dy))
-            return
-        }
         var frame = drag.startFrame
         if drag.resize {
             switch element.kind {
@@ -523,22 +582,18 @@ final class ElementController: NSObject, UITextViewDelegate {
         drag.frame = frame
         self.drag = drag
         pageView.elementView(drag.id)?.preview(frame: frame)
-        if activeWeb?.selection.id == drag.id { layoutWebCard() }
+        if browsers[drag.id] != nil { layoutWebCard() }
         pageView.selectionFrame.show(frame, zoom: host?.elementZoom(on: drag.page) ?? 1)
     }
 
     func endDrag(cancelled: Bool) {
         if let stirring {
-            host?.elementPageView(stirring.page)?.elementView(stirring.id)?.endStirring()
+            host?.elementPageView(stirring.page)?.elementView(stirring.id)?.endStirring(cancelled: cancelled)
             self.stirring = nil
             return
         }
         guard let drag else { return }
         self.drag = nil
-        if drag.stretchGel {
-            host?.elementPageView(drag.page)?.elementView(drag.id)?.releaseGel(cancelled: cancelled)
-            return
-        }
         var after = drag.before
         if !cancelled, !drag.resize, let index = after.firstIndex(where: { $0.id == drag.id }), drag.frame != drag.startFrame,
            let landing = host?.elementTransfer(CGPoint(x: drag.frame.midX, y: drag.frame.midY), from: drag.page),
@@ -562,6 +617,9 @@ final class ElementController: NSObject, UITextViewDelegate {
             commit(after, previous: drag.before, page: drag.page, name: drag.resize ? "크기 바꾸기" : "옮기기")
         } else if let pageView = host?.elementPageView(drag.page) {
             // 제자리: 미리 보기로 바꾼 모양을 되돌림
+            if element(drag.id, page: drag.page)?.isGelMemo == true {
+                pageView.elementView(drag.id)?.preview(frame: drag.startFrame)
+            }
             refresh(pageView)
         }
         updateSelectionFrame()
@@ -583,7 +641,7 @@ final class ElementController: NSObject, UITextViewDelegate {
         let textView = view.beginEditing(delegate: self, renderScale: renderScale)
         updateSelectionFrame()
         textView.becomeFirstResponder()
-        host.elementReveal(element.frame, in: pageView)
+        host.elementReveal(editingFrame(element, page: selected.page), in: pageView)
     }
 
     func endEditing() {
@@ -618,6 +676,7 @@ final class ElementController: NSObject, UITextViewDelegate {
     func textViewDidChange(_ textView: UITextView) {
         guard let editing, var element = element(editing.id, page: editing.page),
               let pageView = host?.elementPageView(editing.page) else { return }
+        if element.isGelMemo { element.frame = editingFrame(element, page: editing.page) }
         element.text = textView.text
         let height = ElementRenderer.fittedHeight(element)
         element.height = element.kind == .sticky ? max(height, element.height) : height
@@ -635,6 +694,16 @@ final class ElementController: NSObject, UITextViewDelegate {
     }
 
     // MARK: 고치기
+
+    func toggleGelPin() {
+        guard let selected, let element = selectedElement, element.isGelMemo else { return }
+        let frame = editingFrame(element, page: selected.page)
+        change("메모지 고정") { memo in
+            memo.frame = frame
+            memo.gelPinned.toggle()
+        }
+        clearSelection()
+    }
 
     private func change(_ name: String, _ edit: (inout PageElement) -> Void) {
         guard let selected, let element = selectedElement else { return }
@@ -688,8 +757,8 @@ final class ElementController: NSObject, UITextViewDelegate {
         var items: [UIMenuElement] = []
         if let anchor = element.anchor {
             if anchor.kind == .web, let selected {
-                items.append(UIAction(title: "웹페이지 열기", image: UIImage(systemName: "globe")) { [weak self] _ in
-                    self?.openWeb(anchor, id: selected.id, page: selected.page)
+                items.append(UIAction(title: "웹페이지 새로고침", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
+                    self?.browsers[selected.id]?.reload()
                 })
                 items.append(UIAction(title: "웹 카드 편집", image: UIImage(systemName: "chevron.left.forwardslash.chevron.right")) { [weak self] _ in
                     self?.editWeb?(selected.page, selected.id, anchor)
@@ -697,6 +766,13 @@ final class ElementController: NSObject, UITextViewDelegate {
             } else {
                 items.append(UIAction(title: "열기", image: UIImage(systemName: "arrow.up.right")) { [weak self] _ in
                     self?.openAnchor?(anchor)
+                })
+            }
+            if anchor.kind == .preview || anchor.kind == .web {
+                items.append(UIAction(title: "내용만 보기", image: UIImage(systemName: "rectangle.dashed"),
+                                      state: element.contentOnly ? .on : .off) { [weak self] _ in
+                    self?.change("내용만 보기") { $0.hidesPreviewFrame.toggle() }
+                    self?.clearSelection()
                 })
             }
             if anchor.kind == .preview, let selected {
@@ -742,8 +818,20 @@ final class ElementController: NSObject, UITextViewDelegate {
                         memo.fill = .glass
                     }
                 }
+                if !element.isGelMemo { self?.clearSelection() }
             })
             if element.isGelMemo, let selected {
+                items.append(UIMenu(title: "점성도", image: UIImage(systemName: "drop"), children:
+                    [("매우 묽게", 0.0), ("묽게", 0.25), ("보통", 0.5), ("끈끈하게", 0.75), ("매우 끈끈하게", 1.0)].map { title, value in
+                        UIAction(title: title, state: element.gelViscosity == value ? .on : .off) { [weak self] _ in
+                            self?.change("점성도") { $0.gelViscosity = value }
+                            self?.clearSelection()
+                        }
+                    }))
+                items.append(UIAction(title: "윗부분 고정", image: UIImage(systemName: "pin"),
+                                      state: element.gelPinned ? .on : .off) { [weak self] _ in
+                    self?.toggleGelPin()
+                })
                 items.append(UIAction(title: "유리 표면 되돌리기", image: UIImage(systemName: "arrow.counterclockwise")) { [weak self] _ in
                     self?.host?.elementPageView(selected.page)?.elementView(selected.id)?.resetGelShape()
                 })

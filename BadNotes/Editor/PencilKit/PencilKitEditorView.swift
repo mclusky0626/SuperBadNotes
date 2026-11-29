@@ -220,6 +220,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
     }
 
     func prepareForRemoval() {
+        elements.closeWeb()
         elements.endEditing()
         toolPicker.setVisible(false, forFirstResponder: canvas)
         toolPicker.removeObserver(canvas)
@@ -542,6 +543,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
             input.eraser = eraser
             input.ink = PageInk(drawing: drawing)
         } else { return false }
+        page.elementView(memo.id)?.holdGelForInk(true)
         memoInput = input
         elements.clearSelection()
         moveMemoInput(touch, event: nil)
@@ -562,10 +564,10 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
             input.builder = builder
             memoWetInk.setActive(builder.makeStroke(), page: input.page)
         } else if let eraser = input.eraser, let ink = input.ink {
-            let origin = input.memo.frame.origin
-            let start = CGPoint(x: input.last.x - origin.x, y: input.last.y - origin.y)
+            let inverse = input.page.elementView(input.memo.id)?.pageToLocal ?? CGAffineTransform(translationX: -input.memo.x, y: -input.memo.y)
+            let start = input.last.applying(inverse)
             let points = touches.map { $0.location(in: input.page) }
-            let local = points.map { CGPoint(x: $0.x - origin.x, y: $0.y - origin.y) }
+            let local = points.map { $0.applying(inverse) }
             let sweep = StrokeEditing.Sweep(from: start, through: local, radius: max(1, eraser.width / 2))
             if !ink.erase(sweep, partial: eraser.eraserType != .vector, highlightersOnly: false).isNull {
                 input.page.elementView(input.memo.id)?.updateMemoInk(ink)
@@ -580,6 +582,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
         if !cancelled { moveMemoInput(touch, event: event) }
         guard let input = memoInput else { return }
         memoInput = nil
+        defer { input.page.elementView(input.memo.id)?.holdGelForInk(false) }
         memoWetInk.setActive(nil, page: nil)
         memoWetInk.setEraser(center: nil, radius: 0, page: nil)
         if cancelled {

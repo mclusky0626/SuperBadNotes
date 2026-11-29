@@ -20,7 +20,7 @@ nonisolated struct MemoLiquidFlow {
         speed.y += delta.y * gain * 0.075
     }
 
-    @discardableResult mutating func advance(toward gravity: CGPoint, dt: CGFloat) -> Bool {
+    @discardableResult mutating func advance(toward gravity: CGPoint, dt: CGFloat, viscosity: Double = 0.5) -> Bool {
         let dx = gravity.x - bulk.x, dy = gravity.y - bulk.y
         let energy = hypot(speed.x, speed.y) + hypot(dx, dy) + hypot(impulse.x, impulse.y)
         guard energy > 0.006 else {
@@ -30,13 +30,14 @@ nonisolated struct MemoLiquidFlow {
             impulse = .zero
             return changed
         }
-        speed.x += (44 * dx - 5.8 * speed.x) * dt
-        speed.y += (44 * dy - 5.8 * speed.y) * dt
+        let damping = 2.4 + 13.6 * viscosity * viscosity
+        speed.x += (44 * dx - damping * speed.x) * dt
+        speed.y += (44 * dy - damping * speed.y) * dt
         bulk.x += speed.x * dt
         bulk.y += speed.y * dt
         wake.x += impulse.x * 48 * dt
         wake.y += impulse.y * 48 * dt
-        let decay = exp(-3.6 * dt)
+        let decay = exp(-(1.6 + 4 * viscosity) * dt)
         impulse.x *= decay
         impulse.y *= decay
         return true
@@ -44,7 +45,7 @@ nonisolated struct MemoLiquidFlow {
 }
 
 nonisolated enum GelMemoGeometry {
-    static func outline(_ rect: CGRect, pull: CGPoint, bulk: CGPoint = .zero) -> CGPath {
+    static func outline(_ rect: CGRect, bulk: CGPoint = .zero, map: (CGPoint) -> CGPoint = { $0 }) -> CGPath {
         let r = min(22, rect.width * 0.22, rect.height * 0.22)
         let w = rect.width, h = rect.height
         let centers = [CGPoint(x: w-r, y: r), CGPoint(x: w-r, y: h-r),
@@ -53,10 +54,8 @@ nonisolated enum GelMemoGeometry {
         let depth = min(w, h, 185) * 0.16
         func displaced(_ p: CGPoint) -> CGPoint {
             let x = 2 * p.x / max(w, 1) - 1, y = 2 * p.y / max(h, 1) - 1
-            let corner = min(1, p.x / max(w-r, 1)) * min(1, p.y / max(h-r, 1))
-            let stretch = pow(corner, 7)
-            return CGPoint(x: rect.minX + p.x + depth * bulk.x * (1 - 0.82*y*y) * abs(x) + stretch*pull.x,
-                           y: rect.minY + p.y + depth * bulk.y * (1 - 0.82*x*x) * abs(y) + stretch*pull.y)
+            return map(CGPoint(x: rect.minX + p.x + depth * bulk.x * (1 - 0.82*y*y) * abs(x),
+                               y: rect.minY + p.y + depth * bulk.y * (1 - 0.82*x*x) * abs(y)))
         }
         for (i, center) in centers.enumerated() {
             let start = CGFloat(i-1) * .pi/2
@@ -80,16 +79,6 @@ nonisolated enum GelMemoGeometry {
         path.closeSubpath()
         return path
     }
-
-    static func tip(_ rect: CGRect, pull: CGPoint) -> CGPoint {
-        let r = min(22, rect.width * 0.22, rect.height * 0.22)
-        return CGPoint(x: rect.maxX - r * 0.29 + pull.x, y: rect.maxY - r * 0.29 + pull.y)
-    }
-
-    static func limited(_ point: CGPoint, in size: CGSize) -> CGPoint {
-        CGPoint(x: min(105, max(-min(45, size.width * 0.25), point.x)),
-                y: min(125, max(-min(34, size.height * 0.25), point.y)))
-    }
 }
 
 /// Keep the native glass view and the captured page alive as the outline changes.
@@ -111,8 +100,6 @@ private struct LiquidMemoGlass: View {
     let appearance: LiquidMemoAppearance
     let placement: GlassPlacement?
 
-    let padding: CGFloat
-
     private var mark: GlassMark? {
         var mark = GlassMark(outline: appearance.outline, tint: appearance.tint, strength: appearance.strength)
         mark?.clear = appearance.clear
@@ -123,36 +110,46 @@ private struct LiquidMemoGlass: View {
         if let mark {
             let frame = mark.frame
             GlassMarks(marks: [mark], frame: frame, placement: placement, surface: .panel, liquid: appearance.optics)
-                .position(x: padding + frame.midX, y: padding + frame.midY)
         }
     }
 }
 
 final class GelMemoSurface: UIView {
-    private static let padding: CGFloat = 145
+    #if targetEnvironment(simulator) && DEBUG
+    private static let simulateTilt = ProcessInfo.processInfo.arguments.contains("-BNGelTiltDemo")
+    #endif
+    // Keep the native glass host axis-aligned. Apply the body's pose to its
+    // contour, while the content layer applies that same pose to text and ink.
+    var surfacePose: CGAffineTransform = .identity {
+        didSet { if paused && surfacePose != oldValue { render() } }
+    }
+    private let materialView: UIView
+    private var viscosity = 0.5
     private let appearance: LiquidMemoAppearance
     private var paper: CGRect = .zero
-    private var target: CGPoint?
-    private var pull: CGPoint = .zero
-    private var velocity: CGPoint = .zero
+    private var pinned = true
+    var paused = false { didSet { if oldValue != paused { render() } } }
+    private var body: GelMemoBody?
+    private var walls: CGRect = .zero
+    private var grabStart: CGPoint?
+    private var lastGrab: CGPoint?
+    var displayPose: ((CGAffineTransform) -> Void)?
     private var last: CFTimeInterval?
     private var flow = MemoLiquidFlow()
     private var finger: CGPoint?
     private var link: CADisplayLink?
     private var drops: [UIView] = []
-    var distortInk: ((CGAffineTransform) -> Void)?
 
     init(tint: UIColor, strength: Double, clear: Bool, placement: GlassPlacement?) {
         appearance = LiquidMemoAppearance(tint: tint, strength: strength, clear: clear)
         let content = UIHostingConfiguration { [appearance] in
-            LiquidMemoGlass(appearance: appearance, placement: placement, padding: GelMemoSurface.padding)
+            LiquidMemoGlass(appearance: appearance, placement: placement)
         }.margins(.all, 0).makeContentView()
+        materialView = content
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         backgroundColor = .clear
         content.backgroundColor = .clear
-        content.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        content.frame = bounds
         addSubview(content)
     }
 
@@ -164,7 +161,14 @@ final class GelMemoSurface: UIView {
         appearance.clear = clear
     }
 
-    func stir(at point: CGPoint) {
+    func stir(at point: CGPoint, pagePoint: CGPoint) {
+        if grabStart == nil {
+            grabStart = pagePoint
+            body?.grab(local: point, target: pagePoint)
+        } else {
+            body?.moveGrab(to: pagePoint)
+        }
+        lastGrab = pagePoint
         if let finger {
             flow.push(at: point, by: CGPoint(x: point.x-finger.x, y: point.y-finger.y))
             render()
@@ -172,39 +176,43 @@ final class GelMemoSurface: UIView {
         finger = point
     }
 
-    func endStir() { finger = nil }
+    func endStir(cancelled: Bool) {
+        if !cancelled, let start = grabStart, let end = lastGrab, let finger,
+           hypot(end.x - start.x, end.y - start.y) > 38 {
+            drop(at: finger.applying(surfacePose), drag: CGPoint(x: end.x-start.x, y: end.y-start.y))
+        }
+        finger = nil
+        grabStart = nil
+        lastGrab = nil
+        body?.release()
+    }
+
+    func containsSurface(_ local: CGPoint) -> Bool { appearance.outline.contains(local) }
 
     func fit(_ rect: CGRect) {
-        let padding = Self.padding
-        let next = rect.insetBy(dx: -padding, dy: -padding)
-        guard frame != next || paper.isEmpty else { return }
-        frame = next
-        paper = CGRect(x: padding, y: padding, width: rect.width, height: rect.height)
+        guard frame != rect || paper.isEmpty else { return }
+        frame = rect
+        paper = bounds
         render()
     }
 
-    func stretch(_ point: CGPoint) {
-        target = GelMemoGeometry.limited(point, in: paper.size)
-        if link == nil, let target {
-            pull = target
-            render()
+    func configure(frame: CGRect, page: CGRect, pinned: Bool, viscosity: Double) {
+        self.viscosity = viscosity
+        walls = page
+        if !frame.isEmpty, body?.rest != frame || self.pinned != pinned {
+            body = GelMemoBody(frame: frame)
         }
-    }
-
-    func release(cancelled: Bool) {
-        if !cancelled, let target, hypot(target.x, target.y) > 30 {
-            drop(at: GelMemoGeometry.tip(paper, pull: pull), sideways: target.x * 0.28)
-        }
-        target = nil
-        if link == nil { pull = .zero; render() }
+        self.pinned = pinned
     }
 
     func resetShape() {
-        target = nil
-        velocity = .zero
-        finger = nil
+        if let frame = body?.rest {
+            let reset = GelMemoBody(frame: frame)
+            body = reset
+            displayPose?(reset.pose)
+        }
+        endStir(cancelled: true)
         flow = MemoLiquidFlow()
-        pull = .zero
         for drop in drops { drop.removeFromSuperview() }
         drops.removeAll()
         render()
@@ -217,7 +225,7 @@ final class GelMemoSurface: UIView {
         last = nil
         if window != nil {
             let link = CADisplayLink(target: TickTarget(self), selector: #selector(TickTarget.update(_:)))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
             link.add(to: .main, forMode: .common)
             self.link = link
         }
@@ -232,9 +240,10 @@ final class GelMemoSurface: UIView {
     }
 
     private func tick(_ timestamp: CFTimeInterval) {
-        let dt = min(0.038, timestamp - (last ?? timestamp - 1 / 30))
+        let dt = min(0.05, timestamp - (last ?? timestamp - 1 / 60))
         last = timestamp
-        guard !paper.isEmpty, let window, window.bounds.intersects(convert(paper, to: window)) else { return }
+        guard !paper.isEmpty, let window, let page = superview?.superview,
+              window.bounds.intersects(page.convert(page.bounds, to: window)) else { return }
         var parent = superview
         while let view = parent {
             if view.isHidden { return }
@@ -242,49 +251,43 @@ final class GelMemoSurface: UIView {
         }
         let reduced = UIAccessibility.isReduceMotionEnabled
         let gravity = AppSettings.shared.glassTilt && !reduced ? MotionParallax.shared.glassGravity : .zero
-        let flowing = flow.advance(toward: gravity, dt: dt)
-        let request = target ?? .zero
-        let dx = request.x - pull.x, dy = request.y - pull.y
-        if reduced {
-            let changed = pull != request
-            pull = request
-            velocity = .zero
-            if changed || flowing { render() }
-        } else if hypot(dx, dy) > 0.12 || hypot(velocity.x, velocity.y) > 0.4 {
-            let spring: CGFloat = target == nil ? 98 : 220
-            let damping: CGFloat = target == nil ? 12 : 25
-            velocity.x += (spring * dx - damping * velocity.x) * dt
-            velocity.y += (spring * dy - damping * velocity.y) * dt
-            pull.x += velocity.x * dt
-            pull.y += velocity.y * dt
-            render()
-        } else if flowing || velocity != .zero || pull != request {
-            pull = request
-            velocity = .zero
-            render()
+        #if targetEnvironment(simulator) && DEBUG
+        if Self.simulateTilt {
+            advance(gravity: CGPoint(x: 0.86, y: 0.52), dt: dt)
+            return
         }
+        #endif
+        advance(gravity: gravity, dt: dt)
+    }
+
+    func advance(gravity: CGPoint, dt: CGFloat) {
+        var changed = flow.advance(toward: gravity, dt: dt, viscosity: viscosity)
+        if !UIAccessibility.isReduceMotionEnabled, !paused, let old = body?.points {
+            body?.advance(gravity: gravity, pinned: pinned, bounds: walls, dt: dt, viscosity: viscosity)
+            if let body, body.points != old {
+                displayPose?(body.pose)
+                changed = true
+            }
+        }
+        if changed { render() }
     }
 
     private func render() {
         let bulk = UIAccessibility.isReduceMotionEnabled ? CGPoint.zero : flow.bulk
-        // Geometry and shader coordinates are memo-local, including any area
-        // that flows past the original frame. Only the host has overflow padding.
         let rect = CGRect(origin: .zero, size: paper.size)
-        let local = GelMemoGeometry.outline(rect, pull: pull, bulk: bulk)
-        appearance.optics = LiquidMemoOptics(size: rect.size, bulk: bulk, wake: flow.wake, impulse: flow.impulse)
+        let moving = !paused && !UIAccessibility.isReduceMotionEnabled
+        let local = GelMemoGeometry.outline(rect, bulk: bulk) { [body, walls] point in
+            let deformed = moving && !walls.isEmpty ? body?.surfacePoint(point, in: walls) ?? point : point
+            return deformed.applying(surfacePose)
+        }
+        appearance.optics = LiquidMemoOptics(size: rect.size, bulk: bulk, wake: flow.wake, impulse: flow.impulse, surfaceToMemo: surfacePose.inverted())
+        // The glass host occupies the actual contour in the same local coordinates
+        // as text and Pencil ink. UIKit moves their common parent exactly once.
+        materialView.frame = local.boundingBoxOfPath.insetBy(dx: -1, dy: -1).integral
         appearance.outline = local
-        syncInk()
     }
 
-    func syncInk() {
-        let bulk = appearance.optics.bulk
-        distortInk?(CGAffineTransform(a: 1, b: pull.y / max(180, paper.width * 4) + bulk.y * 0.018,
-                                      c: pull.x / max(180, paper.height * 4) + bulk.x * 0.018,
-                                      d: 1 + pull.y / max(420, paper.height * 5),
-                                      tx: bulk.x * 3, ty: bulk.y * 3))
-    }
-
-    private func drop(at origin: CGPoint, sideways: CGFloat) {
+    private func drop(at origin: CGPoint, drag: CGPoint) {
         guard !UIAccessibility.isReduceMotionEnabled else { return }
         let material = UIGlassEffect(style: .clear)
         material.tintColor = appearance.tint.withAlphaComponent(appearance.strength)
@@ -297,8 +300,11 @@ final class GelMemoSurface: UIView {
         let fall = CAKeyframeAnimation(keyPath: "position")
         let path = CGMutablePath()
         path.move(to: origin)
-        path.addQuadCurve(to: CGPoint(x: origin.x + sideways, y: origin.y + 112),
-                          control: CGPoint(x: origin.x + sideways * 0.5, y: origin.y + 11))
+        let gravity = AppSettings.shared.glassTilt ? MotionParallax.shared.glassGravity : .zero
+        let drift = CGPoint(x: drag.x * 0.22, y: drag.y * 0.22)
+        let fallOffset = CGPoint(x: gravity.x * 140, y: gravity.y * 140)
+        path.addQuadCurve(to: CGPoint(x: origin.x + drift.x + fallOffset.x, y: origin.y + drift.y + fallOffset.y),
+                          control: CGPoint(x: origin.x + drift.x, y: origin.y + drift.y))
         fall.path = path
         fall.timingFunction = CAMediaTimingFunction(name: .easeIn)
         let vanish = CAKeyframeAnimation(keyPath: "opacity")

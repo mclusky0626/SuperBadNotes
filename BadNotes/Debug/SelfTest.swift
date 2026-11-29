@@ -228,6 +228,8 @@ nonisolated enum SelfTest {
                     && cardView?.subviews.contains(where: { $0 is GlassShapeHost }) == false)
         var gel = PageElement(kind: .sticky, x: 35, y: 390, width: 140, height: 125)
         gel.gelMemo = true
+        gel.gelViscosity = 0.75
+        gel.text = "Hi!"
         document.updateElements(document.elements(for: 0) + [gel], page: 0)
         elements.refresh(pageView)
         elements.select(gel.id, page: 0, showMenu: false)
@@ -236,12 +238,11 @@ nonisolated enum SelfTest {
             elements.moveDrag(to: CGPoint(x: corner.x + 66, y: corner.y + 80))
             elements.endDrag(cancelled: false)
         }
-        let base = GelMemoGeometry.outline(gel.frame, pull: .zero).boundingBoxOfPath
-        let extended = GelMemoGeometry.outline(gel.frame, pull: CGPoint(x: 65, y: 75)).boundingBoxOfPath
-        r.check("젤 메모지: 모서리를 당기면 외곽만 늘어나고 문서의 크기는 유지",
-                pageView.elementView(gel.id)?.subviews.contains(where: { $0 is GelMemoSurface }) == true
-                    && extended.maxY > base.maxY + 60
-                    && document.elements(for: 0).first(where: { $0.id == gel.id })?.frame == gel.frame)
+        let resized = elements.element(gel.id, page: 0)
+        r.check("젤 메모지: 모서리는 영구 크기 조절 전용",
+                resized?.width == gel.width + 66 && resized?.height == gel.height + 80)
+        gel = resized ?? gel
+        let base = GelMemoGeometry.outline(gel.frame).boundingBoxOfPath
         let middle = CGPoint(x: gel.frame.midX, y: gel.frame.midY)
         let fingerCanStir = elements.canDrag(at: middle, page: 0, withPencil: false, allowTextBody: false)
         let pencilCanWrite = !elements.canDrag(at: middle, page: 0, withPencil: true, allowTextBody: false)
@@ -250,6 +251,7 @@ nonisolated enum SelfTest {
         elements.endDrag(cancelled: false)
         r.check("액체 유리: 가운데에서 손가락은 물결, 펜슬은 필기", fingerCanStir && pencilCanWrite && beganStir
                 && document.elements(for: 0).first(where: { $0.id == gel.id })?.frame == gel.frame)
+        elements.select(gel.id, page: 0, showMenu: false)
         let left = CGPoint(x: gel.x + 2, y: middle.y)
         _ = elements.beginDrag(at: left, page: 0)
         elements.moveDrag(to: CGPoint(x: left.x + 12, y: left.y))
@@ -259,7 +261,7 @@ nonisolated enum SelfTest {
         var flow = MemoLiquidFlow()
         let downhill = CGPoint(x: 0.8, y: -0.6)
         for _ in 0..<120 { flow.advance(toward: downhill, dt: 1.0 / 30) }
-        let shifted = GelMemoGeometry.outline(gel.frame, pull: .zero, bulk: flow.bulk).boundingBoxOfPath
+        let shifted = GelMemoGeometry.outline(gel.frame, bulk: flow.bulk).boundingBoxOfPath
         r.check("액체 유리: 오른쪽 위로 기울이면 두 축 모두 낮은 쪽으로 쏠림",
                 shifted.maxX > base.maxX + 5 && shifted.minY < base.minY - 5)
         flow.push(at: CGPoint(x: 25, y: 40), by: CGPoint(x: -18, y: 6))
@@ -272,11 +274,70 @@ nonisolated enum SelfTest {
         }
         r.check("액체 유리: 손을 떼면 물결이 진행하고 수평에서는 출렁인 뒤 정지",
                 hasWake && overshot && flow.bulk == .zero && flow.impulse == .zero)
+        elements.toggleGelPin()
+        r.check("젤 메모지: 고정을 풀면 자유롭게 움직일 수 있게 선택 해제",
+                elements.selected == nil && elements.element(gel.id, page: 0)?.gelPinned == false)
+        var thin = MemoLiquidFlow(), thick = MemoLiquidFlow()
+        for _ in 0..<30 {
+            thin.advance(toward: downhill, dt: 1.0 / 60, viscosity: 0)
+            thick.advance(toward: downhill, dt: 1.0 / 60, viscosity: 1)
+        }
+        r.check("메모지 점성도: 묽은 표면이 더 크게 출렁임", thin.bulk.x > thick.bulk.x + 0.1)
+        let field = CGRect(x: 0, y: 0, width: 500, height: 600)
+        let rest = CGRect(x: 200, y: 140, width: 100, height: 90)
+        var body = GelMemoBody(frame: rest)
+        for _ in 0..<60 {
+            body.advance(gravity: CGPoint(x: 0.8, y: 0.5), pinned: true, bounds: field, dt: 1.0 / 60)
+        }
+        let hinge = (body.points[0] + body.points[1]) / 2
+        r.check("젤 메모지: 윗변 중앙에 매달려 옆으로 흔들림",
+                abs(hinge.x - rest.midX) < 0.01 && abs(hinge.y - rest.minY) < 0.01 && body.center.x > rest.midX + 10)
+        body = GelMemoBody(frame: rest)
+        var compressed = false, spread = false, rebounded = false, touchWall = false
+        var previousHeight = rest.height
+        for _ in 0..<240 {
+            body.advance(gravity: CGPoint(x: 0, y: 1), pinned: false, bounds: field, dt: 1.0 / 120)
+            let height = body.points[2].y - body.points[1].y
+            if body.points[2].y > field.maxY - 1 { touchWall = true }
+            if touchWall {
+                compressed = compressed || height < rest.height * 0.86
+                spread = spread || body.points[2].x - body.points[3].x > rest.width * 1.035
+                rebounded = rebounded || (compressed && height > previousHeight + 0.1)
+            }
+            previousHeight = height
+        }
+        r.check("젤 충돌: 눌리고 옆으로 퍼졌다가 복원", compressed && spread && rebounded)
+        for _ in 0..<360 {
+            body.advance(gravity: CGPoint(x: -0.5, y: -0.85), pinned: false, bounds: field, dt: 1.0 / 120)
+        }
+        r.check("젤 중력: 반대로 기울이면 왼쪽 위 벽으로 이동",
+                body.center.y < rest.minY && body.center.x < rest.minX && body.points.allSatisfy { $0.y >= 0 && $0.x >= 0 })
+        if let view = pageView.elementView(gel.id),
+           let surface = view.subviews.compactMap({ $0 as? GelMemoSurface }).first {
+            for _ in 0..<120 { surface.advance(gravity: CGPoint(x: 0.8, y: -0.6), dt: 1.0 / 60) }
+            let landed = view.center
+            r.check("젤 이동 후 보이는 위치에서 선택·필기", landed.x > gel.frame.maxX &&
+                    elements.hit(landed, page: 0)?.id == gel.id && elements.memo(at: landed, page: 0)?.id == gel.id &&
+                    elements.memo(at: middle, page: 0)?.id != gel.id)
+            elements.select(gel.id, page: 0, showMenu: false)
+            let newPin = view.frame
+            elements.toggleGelPin()
+            r.check("떨어진 메모지를 그 자리에서 다시 고정", elements.element(gel.id, page: 0)?.frame == newPin &&
+                    elements.element(gel.id, page: 0)?.gelPinned == true)
+            for _ in 0..<100 { surface.advance(gravity: CGPoint(x: -0.86, y: 0.52), dt: 1.0 / 60) }
+            let textTiles = view.subviews.flatMap(\.subviews).compactMap { $0 as? TiledView }.first
+            let textPoint = textTiles.map { $0.convert(CGPoint(x: 28, y: 30), to: view.superview) }
+            r.check("회전한 메모지: 유리 호스트는 회전시키지 않고 글자는 표면 안에 유지",
+                    view.transform == .identity && abs(surface.surfacePose.b) > 0.1 &&
+                    textPoint.map { view.containsGel($0) } == true)
+            elements.select(gel.id, page: 0, showMenu: false)
+            elements.toggleGelPin()
+        }
         _ = document.appendPage()
         await document.flush(reason: "메모지와 카드 점검")
         let read = try NoteLoader.load(url)
         let saved = read.elements[0] ?? []
-        r.check("젤 메모지: 선택한 재질이 저장 후 복원", saved.first(where: { $0.id == gel.id })?.isGelMemo == true)
+        r.check("젤 메모지: 선택한 재질이 저장 후 복원", saved.first(where: { $0.id == gel.id })?.isGelMemo == true && saved.first(where: { $0.id == gel.id })?.gelPinned == false && saved.first(where: { $0.id == gel.id })?.gelViscosity == 0.75)
         let savedMemo = saved.first(where: { $0.id == memo.id })
         r.check("메모지 필기: 저장 후 좌표와 붙은 획 복원",
                 savedMemo?.frame == memo.frame && savedMemo?.memoDrawing?.strokes.count == 1)
@@ -325,9 +386,7 @@ nonisolated enum SelfTest {
         document.updateElements([element], page: 0)
         guard let page = editor.elementPageView(0) else { throw TestError(description: "웹 카드 페이지") }
         elements.refresh(page)
-        r.check("웹 카드: 실행 전에는 웹뷰를 만들지 않음", !editor.subviews.contains { $0 is WebCardViewport })
-        let point = CGPoint(x: element.frame.midX, y: element.frame.midY)
-        _ = elements.activateCard(element, point: point, page: 0)
+        r.check("웹 카드: 누르지 않아도 화면에 보이면 자동 로드", editor.subviews.contains { $0 is WebCardViewport })
         guard let browser = editor.subviews.compactMap({ $0 as? WebCardViewport }).first?.subviews.first as? InlineWebCard else {
             throw TestError(description: "웹 카드 열기")
         }
@@ -344,11 +403,25 @@ nonisolated enum SelfTest {
         })()
         """) as? Bool
         r.check("웹 카드: 실제 웹뷰에 HTML·CSS·JS가 적용되고 버튼이 동작", applied == true)
+        var other = element
+        other.id = UUID()
+        other.y += element.height + 8
+        element.hidesPreviewFrame = true
+        document.updateElements([element, other], page: 0)
+        elements.refresh(page)
+        let viewport = editor.subviews.compactMap { $0 as? WebCardViewport }.first
+        r.check("웹 카드: 두 카드를 함께 로드하고 프레임만 숨길 때 실행 상태 보존",
+                viewport?.subviews.count == 2 && browser.contentOnly && viewport?.subviews.contains(browser) == true &&
+                page.elementView(element.id)?.subviews.contains(where: { $0 is GlassShapeHost }) == false)
+        other.hidesPreviewFrame = true
+        document.updateElements([other], page: 0)
+        elements.refresh(page)
+        r.check("웹 카드: 삭제한 카드의 브라우저 정리", viewport?.subviews.count == 1 && browser.superview == nil)
         elements.closeWeb()
         await document.flush(reason: "웹 카드 점검")
         let read = try NoteLoader.load(url)
         r.check("웹 카드: 직접 코딩한 내용이 노트에 저장되고 다시 열림",
-                read.elements[0]?.first?.anchor?.webSource == code)
+                read.elements[0]?.first?.anchor?.webSource == code && read.elements[0]?.first?.contentOnly == true)
     }
 
     @MainActor

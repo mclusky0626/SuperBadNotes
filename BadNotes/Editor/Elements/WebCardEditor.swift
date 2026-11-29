@@ -54,7 +54,7 @@ struct WebCardEditor: View {
                             .frame(minHeight: 220)
                             .accessibilityLabel(language.rawValue + " 코드")
                     } footer: {
-                        Text("저장한 코드는 카드에서 실행을 눌렀을 때 적용돼요.")
+                        Text("카드가 화면에 보이면 저장한 코드가 자동으로 실행돼요.")
                     }
                 }
             }

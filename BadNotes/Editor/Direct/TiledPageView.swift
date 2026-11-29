@@ -236,6 +236,10 @@ final class PageView: UIView {
             for view in elements {
                 let e = view.element
                 cg.saveGState()
+                if e.isGelMemo {
+                    cg.concatenate(view.pageToLocal.inverted())
+                    cg.translateBy(x: -e.x, y: -e.y)
+                }
                 ElementRenderer.drawBackground(e, in: cg, rect: e.frame, live: false)
                 ElementRenderer.drawContent(e, image: view.picture, in: cg, rect: e.frame, forPDF: true)
                 if let drawing = e.memoDrawing {

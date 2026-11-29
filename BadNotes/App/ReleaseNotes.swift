@@ -12,6 +12,14 @@ struct AppRelease: Identifiable {
     var id: String { version }
 
     static let history = [
+        AppRelease(version: "1.6.2", changes: [
+            Change(icon: "drop", title: "메모지마다 다른 점성도",
+                   detail: "젤 메모지마다 묽거나 끈끈한 정도를 정해요. 글자와 필기가 젤 표면을 따라 움직이고, 윗부분 고정을 풀면 기울인 쪽으로 떨어져요."),
+            Change(icon: "globe", title: "웹 카드 자동 로드",
+                   detail: "웹 주소와 직접 만든 페이지가 화면에 보이면 자동으로 열려요. 여러 웹 카드를 함께 사용할 수 있어요."),
+            Change(icon: "rectangle.dashed", title: "미리보기에서 내용만 보기",
+                   detail: "웹 카드와 노트 미리보기의 바탕, 제목, 테두리를 숨길 수 있어요. 웹페이지를 길게 누르면 카드 메뉴를 다시 열 수 있어요.")
+        ]),
         AppRelease(version: "1.6.1", changes: [
             Change(icon: "drop.fill", title: "흐르는 Liquid Glass 메모지",
                    detail: "메모지 메뉴에서 ‘흐르는 Liquid Glass’를 켜 보세요. iPad를 기울이면 유리가 낮은 쪽으로 쏠리고, 손가락으로 쓸면 물결이 생겨요."),

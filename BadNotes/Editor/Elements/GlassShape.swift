@@ -40,6 +40,7 @@ struct LiquidMemoOptics {
     var bulk: CGPoint = .zero
     var wake: CGPoint = .zero
     var impulse: CGPoint = .zero
+    var surfaceToMemo: CGAffineTransform = .identity
 }
 
 struct GlassMarks: View {
@@ -51,6 +52,7 @@ struct GlassMarks: View {
     var previewBackdrop: UIImage? = nil
     var liquid: LiquidMemoOptics? = nil
     @State private var backdrop: UIImage?
+    @State private var backdropRect: CGRect?
 
     private struct Capture: Equatable {
         var rect: CGRect
@@ -64,10 +66,19 @@ struct GlassMarks: View {
         let origin = placement?.owner == nil ? CGPoint.zero : placement?.rect.origin ?? .zero
         let margin: CGFloat = liquid == nil ? 32 : 145
         let region = placement.map { $0.owner == nil ? $0.scene.bounds : $0.rect.insetBy(dx: -margin, dy: -margin) } ?? frame
-        let capture = Capture(rect: region, content: placement?.scene.contentRevision ?? 0,
+        let pose = placement?.liquidPose ?? CGAffineTransform(translationX: origin.x, y: origin.y)
+        // Reuse a stationary page capture during travel within the same area.
+        let sampleRegion: CGRect
+        if let liquid, placement != nil {
+            let center = CGPoint(x: liquid.size.width / 2, y: liquid.size.height / 2).applying(pose)
+            let radius = ceil(hypot(liquid.size.width, liquid.size.height) / 128) * 80 + 256
+            sampleRegion = CGRect(x: (center.x / 256).rounded() * 256 - radius,
+                                  y: (center.y / 256).rounded() * 256 - radius, width: 2 * radius, height: 2 * radius)
+        } else { sampleRegion = region }
+        let capture = Capture(rect: sampleRegion, content: placement?.scene.contentRevision ?? 0,
                               ink: surface == .pen ? placement?.scene.inkRevision ?? 0 : 0,
                               enabled: tuning.dispersion > 0 || tuning.bend > 0)
-        GlassEffectContainer(spacing: 0) {
+        return GlassEffectContainer(spacing: 0) {
             ZStack(alignment: .topLeading) {
                 Color.clear
                 ForEach(marks.indices, id: \.self) { index in
@@ -76,15 +87,19 @@ struct GlassMarks: View {
                     let material = (mark.clear ? Glass.clear : Glass.regular).tint(mark.tint.opacity(mark.strength))
                     ZStack {
                         Color.clear.glassEffect(material, in: shape)
-                        if let backdrop = previewBackdrop ?? backdrop, capture.enabled {
+                        if let backdrop = previewBackdrop ?? backdrop, capture.enabled, liquid == nil || backdropRect == sampleRegion {
                             let radius: CGFloat = surface == .panel ? 11 : min(6, max(1.5, mark.frame.height / 8))
                             if let liquid {
                                 shape.fill(.white).layerEffect(ShaderLibrary.memoLiquid(
                                     .image(Image(uiImage: backdrop)),
-                                    .float4(Float(origin.x - region.minX), Float(origin.y - region.minY),
-                                            Float(region.width), Float(region.height)),
+                                    .float4(Float(pose.tx - sampleRegion.minX), Float(pose.ty - sampleRegion.minY),
+                                            Float(sampleRegion.width), Float(sampleRegion.height)),
                                     .float4(Float(mark.frame.minX), Float(mark.frame.minY),
                                             Float(liquid.size.width), Float(liquid.size.height)),
+                                    .float4(Float(pose.a), Float(pose.b), Float(pose.c), Float(pose.d)),
+                                    .float4(Float(liquid.surfaceToMemo.a), Float(liquid.surfaceToMemo.b),
+                                            Float(liquid.surfaceToMemo.c), Float(liquid.surfaceToMemo.d)),
+                                    .float2(Float(liquid.surfaceToMemo.tx), Float(liquid.surfaceToMemo.ty)),
                                     .float2(Float(liquid.bulk.x), Float(liquid.bulk.y)),
                                     .float4(Float(liquid.wake.x), Float(liquid.wake.y),
                                             Float(liquid.impulse.x), Float(liquid.impulse.y)),
@@ -120,8 +135,8 @@ struct GlassMarks: View {
             guard let placement, capture.enabled else { backdrop = nil; return }
             try? await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled else { return }
-            let image = await placement.scene.capture(region, owner: placement.owner, glyph: surface == .glyph)
-            if !Task.isCancelled { backdrop = image }
+            let image = await placement.scene.capture(sampleRegion, owner: placement.owner, glyph: surface == .glyph)
+            if !Task.isCancelled { backdropRect = sampleRegion; backdrop = image }
         }
         .frame(width: frame.width, height: frame.height, alignment: .topLeading)
         .environment(\.layoutDirection, .leftToRight)

@@ -9,17 +9,31 @@ final class WebCardViewport: UIView {
     }
 }
 
-final class InlineWebCard: UIView, WKNavigationDelegate, WKUIDelegate {
+final class InlineWebCard: UIView, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate {
     static let inset: CGFloat = 6
 
-    private let anchor: NoteAnchor
+    let anchor: NoteAnchor
     private let web: WKWebView
     private let address = UILabel()
     private let back = UIButton(type: .system)
     private let forward = UIButton(type: .system)
     private let notice = UILabel()
 
-    init(anchor: NoteAnchor, close: @escaping () -> Void) {
+    private let toolbar = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    private let selectCard: () -> Void
+    var editingEdges = false
+    var contentOnly = false {
+        didSet {
+            toolbar.isHidden = contentOnly || bounds.width < 160 || bounds.height < 76
+            web.isOpaque = !contentOnly
+            web.backgroundColor = contentOnly ? .clear : .systemBackground
+            backgroundColor = web.backgroundColor
+            layer.cornerRadius = contentOnly ? 0 : 12
+        }
+    }
+
+    init(anchor: NoteAnchor, select: @escaping () -> Void) {
+        selectCard = select
         self.anchor = anchor
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -32,7 +46,10 @@ final class InlineWebCard: UIView, WKNavigationDelegate, WKUIDelegate {
         web.navigationDelegate = self
         web.uiDelegate = self
 
-        let toolbar = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(selectFromWeb(_:)))
+        press.cancelsTouchesInView = false
+        press.delegate = self
+        addGestureRecognizer(press)
         let buttons = UIStackView()
         buttons.axis = .horizontal
         buttons.alignment = .fill
@@ -44,7 +61,7 @@ final class InlineWebCard: UIView, WKNavigationDelegate, WKUIDelegate {
         let reload = UIButton(type: .system)
         configure(reload, icon: "arrow.clockwise", label: "새로고침") { [weak self] in self?.reload() }
         let dismiss = UIButton(type: .system)
-        configure(dismiss, icon: "xmark", label: "웹페이지 닫기", action: close)
+        configure(dismiss, icon: "ellipsis", label: "웹 카드 메뉴", action: select)
         address.font = .preferredFont(forTextStyle: .caption1)
         address.textColor = .secondaryLabel
         address.lineBreakMode = .byTruncatingMiddle
@@ -55,9 +72,12 @@ final class InlineWebCard: UIView, WKNavigationDelegate, WKUIDelegate {
             buttons.trailingAnchor.constraint(equalTo: toolbar.contentView.trailingAnchor, constant: -2),
             buttons.topAnchor.constraint(equalTo: toolbar.contentView.topAnchor),
             buttons.bottomAnchor.constraint(equalTo: toolbar.contentView.bottomAnchor),
-            toolbar.heightAnchor.constraint(equalToConstant: 38)
+            toolbar.heightAnchor.constraint(lessThanOrEqualToConstant: 38)
         ])
 
+        let height = toolbar.heightAnchor.constraint(equalToConstant: 38)
+        height.priority = .defaultHigh
+        height.isActive = true
         let content = UIStackView(arrangedSubviews: [toolbar, web])
         content.axis = .vertical
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -86,6 +106,23 @@ final class InlineWebCard: UIView, WKNavigationDelegate, WKUIDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        toolbar.isHidden = contentOnly || bounds.width < 160 || bounds.height < 76
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+    @objc private func selectFromWeb(_ gesture: UILongPressGestureRecognizer) {
+        if gesture.state == .began { selectCard() }
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        if editingEdges && !bounds.insetBy(dx: 14, dy: 14).contains(point) { return false }
+        return super.point(inside: point, with: event)
+    }
+
     func stop() {
         web.stopLoading()
         web.navigationDelegate = nil
@@ -111,7 +148,7 @@ final class InlineWebCard: UIView, WKNavigationDelegate, WKUIDelegate {
         updateToolbar()
     }
 
-    private func reload() {
+    func reload() {
         if let url = web.url, WebCardSource.allows(url) {
             notice.isHidden = true
             web.reload()

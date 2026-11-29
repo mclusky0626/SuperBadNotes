@@ -94,7 +94,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     private var builder: StrokeBuilder?
     private var lassoPoints: [CGPoint] = []
     private var eraseChanged = false
-    private var memoErasers: [(id: UUID, origin: CGPoint, ink: PageInk)] = []
+    private var memoErasers: [(id: UUID, inverse: CGAffineTransform, ink: PageInk)] = []
     private var erasedMemos: [UUID: PageInk] = [:]
     private var selection: (page: Int, indices: [Int])?
 
@@ -264,6 +264,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     }
 
     func prepareForRemoval() {
+        elements.closeWeb()
         endFlip(complete: true)
         elements.endEditing()
         wetView.stop()
@@ -662,6 +663,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         for shot in covers { insertSubview(shot, belowSubview: wetView) }
         insertSubview(curl, belowSubview: wetView)
         curl.setFinger(start)
+        elements.hidesWebDuringPageTurn = true
         return Flip(fromRow: fromRow, fromZoom: fromZoom, fromOffset: fromOffset, forward: forward, curl: curl,
                     backPage: backPage, covers: covers, startsFlat: startsFlat, gain: useTwoUp ? 1 : 1.35)
     }
@@ -680,6 +682,8 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         }
         flip.curl.removeFromSuperview()
         for shot in flip.covers { shot.removeFromSuperview() }
+        elements.hidesWebDuringPageTurn = false
+        elements.layoutWebCard()
     }
 
     @objc private func handleCurlPan(_ gesture: UIPanGestureRecognizer) {
@@ -929,6 +933,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
             for sample in samples(touch, event, in: pageView) { newBuilder.add(sample) }
             builder = newBuilder
             let memo = elements.memo(at: location, page: pageView.index)?.id
+            if let memo { pageView.elementView(memo)?.holdGelForInk(true) }
             action = .drawing(pageView, memo: memo)
             wetView.setActive(newBuilder.makeStroke(), page: pageView)
 
@@ -938,7 +943,10 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
             erasedMemos = [:]
             memoErasers = elements.elements(pageView.index).compactMap { memo in
                 guard let drawing = memo.memoDrawing else { return nil }
-                return (memo.id, memo.frame.origin, PageInk(drawing: drawing))
+                let view = pageView.elementView(memo.id)
+                view?.holdGelForInk(true)
+                let inverse = view?.pageToLocal ?? CGAffineTransform(translationX: -memo.x, y: -memo.y)
+                return (memo.id, inverse, PageInk(drawing: drawing))
             }
             action = .erasing(pageView, before: pageView.ink.currentDrawing(), last: location)
             erase(on: pageView, from: location, through: [])
@@ -1000,6 +1008,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         switch finished {
         case .drawing(let pageView, let memo):
             defer {
+                if let memo { pageView.elementView(memo)?.holdGelForInk(false) }
                 builder = nil
                 wetView.setActive(nil, page: nil)
             }
@@ -1029,6 +1038,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
             }
             wetView.setEraser(center: nil, radius: 0, page: nil)
             defer {
+                for memo in memoErasers { pageView.elementView(memo.id)?.holdGelForInk(false) }
                 memoErasers.removeAll()
                 erasedMemos.removeAll()
             }
@@ -1101,8 +1111,8 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         }
         for memo in memoErasers {
             let local = StrokeEditing.Sweep(
-                from: CGPoint(x: start.x - memo.origin.x, y: start.y - memo.origin.y),
-                through: points.map { CGPoint(x: $0.x - memo.origin.x, y: $0.y - memo.origin.y) },
+                from: start.applying(memo.inverse),
+                through: points.map { $0.applying(memo.inverse) },
                 radius: tools.eraserRadius)
             let changed = memo.ink.erase(local, partial: tools.eraserMode == .partial,
                                          highlightersOnly: tools.eraserHighlighterOnly)
@@ -1311,7 +1321,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
             }
             if AppSettings.shared.fingerDrawing {
                 let hit = elements.hit(point, page: page.index)
-                return hit?.isCard == true || tools.tool.places || tools.tool == .lasso
+                return hit?.isCard == true || hit?.isGelMemo == true || tools.tool.places || tools.tool == .lasso
                     || (elements.selected != nil && hit?.id == elements.selected?.id)
             }
         }

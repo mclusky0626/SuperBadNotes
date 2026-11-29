@@ -36,11 +36,11 @@ static float coverageAt(SwiftUI::Layer mask, float2 p, float2 size) {
 // The native glass remains underneath. Re-sample the page only where a moving
 // meniscus or the pressure wave left by a finger bends the underlying lines.
 [[ stitchable ]] half4 memoLiquid(float2 p, SwiftUI::Layer mask, texture2d<half> paper,
-                                  float4 page, float4 memo, float2 bulk, float4 wake,
+                                  float4 page, float4 memo, float4 axes, float4 inverseAxes, float2 inverseOffset, float2 bulk, float4 wake,
                                   float bend, float dispersion) {
     half coverage = mask.sample(p).a;
     if (coverage == 0) return half4(0);
-    float2 local = p + memo.xy;
+    float2 local = float2x2(inverseAxes.xy, inverseAxes.zw) * (p + memo.xy) + inverseOffset;
     float2 size = max(memo.zw, float2(1));
     float2 n = (2 * local / size) - 1;
     float2 side = smoothstep(float2(0.18), float2(1.08), abs(n));
@@ -57,8 +57,9 @@ static float coverageAt(SwiftUI::Layer mask, float2 p, float2 size) {
     float2 slope = lens + ripple;
     float magnitude = min(length(slope), 1.4f);
     if (magnitude < 0.008) return half4(0);
-    float2 uv = (page.xy + local) / page.zw;
-    float2 ray = slope * min(radius, 32.0f) / page.zw;
+    float2x2 basis(axes.xy, axes.zw);
+    float2 uv = (page.xy + basis * local) / page.zw;
+    float2 ray = (basis * slope) * min(radius, 32.0f) / page.zw;
     constexpr sampler samplePage(coord::normalized, address::clamp_to_edge, filter::linear);
     float2 green = uv + ray * bend * 1.5;
     float2 spread = ray * dispersion * 0.14;

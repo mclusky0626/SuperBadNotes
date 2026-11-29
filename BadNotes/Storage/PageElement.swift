@@ -72,6 +72,10 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
     /// 유리: 맑게(뒤가 더 비침) / 뿌옇게
     var glassClear = false
     var gelMemo = false
+    var gelPinned = true
+    var gelViscosity = 0.5
+    var hidesPreviewFrame = false
+    var contentOnly: Bool { hidesPreviewFrame && (anchor?.kind == .preview || anchor?.kind == .web) }
     /// 유리에 입히는 색의 진하기 (0 = 색 없음). 색은 fillColor
     var glassTint: Double = 0
     /// 글자 자체를 Liquid Glass로 (색 = textColor) + 진하기 0~1
@@ -114,7 +118,7 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, x, y, width, height, text, fontSize, bold, textColor, alignment, fill, fillColor, imageID
-        case font, glassClear, glassTint, glassText, glassTextStrength, attachedInk, anchor, widget, gelMemo
+        case font, glassClear, glassTint, glassText, glassTextStrength, attachedInk, anchor, widget, gelMemo, gelPinned, gelViscosity, hidesPreviewFrame
     }
 
     /// 예전(1.2) 파일에는 글꼴·유리 값이 없어서 없으면 기본값
@@ -135,6 +139,9 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
         fillColor = try c.decodeIfPresent(RGBAColor.self, forKey: .fillColor) ?? RGBAColor(hex: 0xFFE07A)
         imageID = try c.decodeIfPresent(String.self, forKey: .imageID)
         font = try c.decodeIfPresent(String.self, forKey: .font) ?? "system"
+        gelViscosity = min(1, max(0, try c.decodeIfPresent(Double.self, forKey: .gelViscosity) ?? 0.5))
+        hidesPreviewFrame = try c.decodeIfPresent(Bool.self, forKey: .hidesPreviewFrame) ?? false
+        gelPinned = try c.decodeIfPresent(Bool.self, forKey: .gelPinned) ?? true
         gelMemo = try c.decodeIfPresent(Bool.self, forKey: .gelMemo) ?? false
         glassClear = try c.decodeIfPresent(Bool.self, forKey: .glassClear) ?? (kind == .sticky)
         glassTint = try c.decodeIfPresent(Double.self, forKey: .glassTint) ?? (kind == .sticky ? 0.3 : 0)

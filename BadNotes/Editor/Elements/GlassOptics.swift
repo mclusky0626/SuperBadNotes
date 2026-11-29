@@ -155,6 +155,7 @@ nonisolated struct GlassSceneItem: @unchecked Sendable {
 
 @Observable final class GlassPlacement {
     let scene: GlassScene
+    var liquidPose: CGAffineTransform?
     let owner: UUID?
     var rect: CGRect
     init(_ scene: GlassScene, owner: UUID? = nil, rect: CGRect) {

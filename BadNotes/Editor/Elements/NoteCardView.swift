@@ -17,6 +17,16 @@ struct NoteCardView: View {
     }
 
     var body: some View {
+        if element.contentOnly {
+            if element.anchor?.kind == .preview {
+                if let image = preview?.image { Image(uiImage: image).resizable().scaledToFit() }
+                else if preview != nil { Text("노트를 열 수 없어요").font(.caption) }
+                else { ProgressView() }
+            } else { Color.clear }
+        } else { framedCard }
+    }
+
+    private var framedCard: some View {
         VStack(spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: element.widget?.kind.icon ?? (element.anchor?.kind == .web ? "globe" : (element.anchor?.kind == .preview ? "book.pages" : "link")))
@@ -34,17 +44,7 @@ struct NoteCardView: View {
             .frame(height: Self.header)
             if let anchor = element.anchor {
                 if anchor.kind == .web {
-                    VStack(spacing: 8) {
-                        Image(systemName: anchor.webSource == nil ? "globe" : "chevron.left.forwardslash.chevron.right")
-                            .font(.system(size: 26, weight: .light))
-                        Text(anchor.webSource == nil ? "웹페이지 열기" : "코드 실행")
-                            .font(.subheadline.weight(.semibold))
-                        if let host = anchor.webURL?.host {
-                            Text(host).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
-                    .foregroundStyle(accent)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if anchor.kind == .preview {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10)
