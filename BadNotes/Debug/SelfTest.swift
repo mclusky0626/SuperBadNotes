@@ -12,6 +12,7 @@
 #if DEBUG
 import PDFKit
 import PencilKit
+import simd
 import UIKit
 
 nonisolated enum SelfTest {
@@ -289,9 +290,26 @@ nonisolated enum SelfTest {
         for _ in 0..<60 {
             body.advance(gravity: CGPoint(x: 0.8, y: 0.5), pinned: true, bounds: field, dt: 1.0 / 60)
         }
-        let hinge = (body.points[0] + body.points[1]) / 2
-        r.check("젤 메모지: 윗변 중앙에 매달려 옆으로 흔들림",
-                abs(hinge.x - rest.midX) < 0.01 && abs(hinge.y - rest.minY) < 0.01 && body.center.x > rest.midX + 10)
+        let hinge = (body.points[3] + body.points[0]) / 2
+        r.check("젤 메모지: 옆으로 기울이면 왼쪽 변 가운데에 매달려 오른쪽으로 처짐",
+                body.hingeEdge == 3 && abs(hinge.x - rest.minX) < 0.5 && abs(hinge.y - rest.midY) < 0.5
+                && simd_dot(simd_normalize(body.center - hinge), simd_normalize(SIMD2(0.8, 0.5))) > 0.95)
+        body = GelMemoBody(frame: rest)
+        for _ in 0..<60 {
+            body.advance(gravity: CGPoint(x: 0.1, y: 0.95), pinned: true, bounds: field, dt: 1.0 / 60)
+        }
+        let top = (body.points[0] + body.points[1]) / 2
+        r.check("젤 메모지: 세워 두면 윗변 가운데에 매달림",
+                body.hingeEdge == 0 && abs(top.x - rest.midX) < 0.5 && abs(top.y - rest.minY) < 0.5)
+        for _ in 0..<240 {
+            body.advance(gravity: CGPoint(x: -0.95, y: 0.1), pinned: true, bounds: field, dt: 1.0 / 60)
+        }
+        let right = (body.points[1] + body.points[2]) / 2
+        r.check("젤 메모지: 90도 돌리면 붙는 변이 오른쪽으로 옮겨 감",
+                body.hingeEdge == 1 && abs(right.x - rest.maxX) < 0.5 && abs(right.y - rest.midY) < 0.5
+                && simd_dot(simd_normalize(body.center - right), simd_normalize(SIMD2(-0.95, 0.1))) > 0.95)
+        body.advance(gravity: CGPoint(x: -0.7, y: 0.66), pinned: true, bounds: field, dt: 1.0 / 60)
+        r.check("젤 메모지: 대각선 근처에서는 붙는 변이 흔들리지 않음", body.hingeEdge == 1)
         body = GelMemoBody(frame: rest)
         var compressed = false, spread = false, rebounded = false, touchWall = false
         var previousHeight = rest.height
@@ -324,7 +342,7 @@ nonisolated enum SelfTest {
             elements.toggleGelPin()
             r.check("떨어진 메모지를 그 자리에서 다시 고정", elements.element(gel.id, page: 0)?.frame == newPin &&
                     elements.element(gel.id, page: 0)?.gelPinned == true)
-            for _ in 0..<100 { surface.advance(gravity: CGPoint(x: -0.86, y: 0.52), dt: 1.0 / 60) }
+            for _ in 0..<100 { surface.advance(gravity: CGPoint(x: -0.6, y: 0.8), dt: 1.0 / 60) }
             let textTiles = view.subviews.flatMap(\.subviews).compactMap { $0 as? TiledView }.first
             let textPoint = textTiles.map { $0.convert(CGPoint(x: 28, y: 30), to: view.superview) }
             r.check("회전한 메모지: 유리 호스트는 회전시키지 않고 글자는 표면 안에 유지",

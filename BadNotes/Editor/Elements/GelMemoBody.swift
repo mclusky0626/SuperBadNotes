@@ -11,6 +11,8 @@ nonisolated struct GelMemoBody {
     private let lengths: [Double]
     private static let pairs = [(0, 1), (1, 2), (2, 3), (3, 0), (0, 2), (1, 3)]
     private var held: (weights: [Double], target: Vector)?
+    /// 붙어 있는 변: 0 위, 1 오른쪽, 2 아래, 3 왼쪽. 기울기에 따라 위쪽(중력 반대) 변으로 옮겨 감
+    private(set) var hingeEdge = 0
 
     init(frame: CGRect) {
         rest = frame
@@ -51,8 +53,28 @@ nonisolated struct GelMemoBody {
     mutating func moveGrab(to point: CGPoint) { held?.target = Vector(point.x, point.y) }
     mutating func release() { held = nil }
 
+    /// 붙어 있는 변의 가운데 (페이지 좌표)
+    var hingeAnchor: Vector {
+        switch hingeEdge {
+        case 1: Vector(rest.maxX, rest.midY)
+        case 2: Vector(rest.midX, rest.maxY)
+        case 3: Vector(rest.minX, rest.midY)
+        default: Vector(rest.midX, rest.minY)
+        }
+    }
+
+    /// 중력 반대쪽 변을 고름. 대각선 근처에서 왔다 갔다 하지 않게 여유를 둠. 평평하면 그대로
+    private mutating func chooseHinge(for gravity: CGPoint) {
+        let gx = Double(gravity.x), gy = Double(gravity.y)
+        guard hypot(gx, gy) > 0.25 else { return }
+        let horizontal = hingeEdge == 1 || hingeEdge == 3
+        let sideways = horizontal ? abs(gx) * 1.25 > abs(gy) : abs(gx) > abs(gy) * 1.25
+        hingeEdge = sideways ? (gx > 0 ? 3 : 1) : (gy > 0 ? 0 : 2)
+    }
+
     mutating func advance(gravity: CGPoint, pinned: Bool, bounds: CGRect, dt: Double, viscosity: Double = 0.5) {
         guard dt > 0, !bounds.isEmpty else { return }
+        if pinned { chooseHinge(for: gravity) }
         let duration = min(dt, 1.0 / 20)
         let steps = Int(ceil(duration * 180))
         let h = duration / Double(steps)
@@ -103,13 +125,17 @@ nonisolated struct GelMemoBody {
                 }
             }
             if pinned {
-                // A single hinge at the middle of the top edge permits rotation.
-                let anchor = Vector(rest.midX, rest.minY)
-                let offset = anchor - (points[0] + points[1]) / 2
-                let speed = (velocities[0] + velocities[1]) / 2
-                for i in 0...1 {
+                // 위쪽(중력 반대쪽) 변 가운데 한 점에 매달림. 돌아갈 수는 있음
+                let (a, b) = (hingeEdge, (hingeEdge + 1) % 4)
+                var offset = hingeAnchor - (points[a] + points[b]) / 2
+                let speed = (velocities[a] + velocities[b]) / 2
+                // 붙는 변이 바뀌면 순간이동하지 않고 빠르게 끌려가 붙음 (초당 최대 900pt)
+                let distance = simd_length(offset), reach = 900 * h
+                let grip = distance > reach ? reach / distance : 1
+                offset *= grip
+                for i in [a, b] {
                     points[i] += offset
-                    velocities[i] -= speed
+                    velocities[i] -= speed * grip
                 }
             }
         }

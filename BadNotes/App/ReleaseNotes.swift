@@ -12,6 +12,10 @@ struct AppRelease: Identifiable {
     var id: String { version }
 
     static let history = [
+        AppRelease(version: "1.6.2.1", changes: [
+            Change(icon: "rotate.right", title: "돌려도 맞게 쏠리는 젤 메모지",
+                   detail: "iPad를 옆으로 돌려 세우면 젤 메모지가 위쪽이 된 변에 매달리고, 무게가 실제로 아래가 된 쪽으로 쏠려요.")
+        ]),
         AppRelease(version: "1.6.2", changes: [
             Change(icon: "drop", title: "메모지마다 다른 점성도",
                    detail: "젤 메모지마다 묽거나 끈끈한 정도를 정해요. 글자와 필기가 젤 표면을 따라 움직이고, 윗부분 고정을 풀면 기울인 쪽으로 떨어져요."),
