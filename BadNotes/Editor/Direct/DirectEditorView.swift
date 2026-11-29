@@ -937,6 +937,8 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
             if let start = deferred?.sample { newBuilder.add(start) }
             for sample in samples(touch, event, in: pageView) { newBuilder.add(sample) }
             builder = newBuilder
+            shapeSnapped = false
+            armShapeHold(at: location)
             let memo = elements.memo(at: location, page: pageView.index)?.id
             if let memo { pageView.elementView(memo)?.holdGelForInk(true) }
             action = .drawing(pageView, memo: memo)
@@ -981,8 +983,14 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     private func inputMoved(_ touch: UITouch, _ event: UIEvent) {
         switch action {
         case .drawing(let pageView, _):
-            guard builder != nil else { return }
-            for sample in samples(touch, event, in: pageView) { builder?.add(sample) }
+            // 도형으로 바뀐 뒤에는 손을 뗄 때까지 그대로
+            guard builder != nil, !shapeSnapped else { return }
+            let fresh = samples(touch, event, in: pageView)
+            if let point = fresh.last?.location, let anchor = shapeHoldAnchor,
+               hypot(point.x - anchor.x, point.y - anchor.y) > 3.5 {
+                armShapeHold(at: point)
+            }
+            for sample in fresh { builder?.add(sample) }
             let predicted = samples(touch, event, in: pageView, predicted: true)
             wetView.setActive(builder?.makeStroke(predicted: predicted), page: pageView)
 
@@ -1012,14 +1020,17 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
 
         switch finished {
         case .drawing(let pageView, let memo):
+            let snapped = shapeSnapped
             defer {
                 if let memo { pageView.elementView(memo)?.holdGelForInk(false) }
                 builder = nil
+                shapeSnapped = false
+                disarmShapeHold()
                 wetView.setActive(nil, page: nil)
             }
             guard !cancelled, var finalBuilder = builder else { return }
-            for sample in samples(touch, event, in: pageView) { finalBuilder.add(sample) }
-            if tools.tool == .highlighter, AppSettings.shared.straightHighlighter,
+            if !snapped { for sample in samples(touch, event, in: pageView) { finalBuilder.add(sample) } }
+            if !snapped, tools.tool == .highlighter, AppSettings.shared.straightHighlighter,
                let straight = finalBuilder.straightened() {
                 finalBuilder = straight
             }
@@ -1178,6 +1189,9 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
             UIAction(title: "지금 색으로", image: UIImage(systemName: "paintpalette")) { [weak self] _ in
                 self?.recolorSelection()
             },
+            UIAction(title: "텍스트로 바꾸기", image: UIImage(systemName: "character.textbox")) { [weak self] _ in
+                self?.convertSelectionToText()
+            },
             UIAction(title: "삭제", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
                 self?.deleteSelection()
             },
@@ -1208,6 +1222,40 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         commit(after, previous: before, page: page, name: "복제")
         self.selection = (page, copies)
         showSelection()
+    }
+
+    /// 올가미로 고른 손글씨 → 같은 자리의 텍스트 상자 (손글씨는 지움, 실행 취소 한 번에 되돌림)
+    private func convertSelectionToText() {
+        guard let selection, pageViews.indices.contains(selection.page) else { return }
+        let page = selection.page
+        let before = pageViews[page].ink.currentDrawing()
+        let picked = Set(selection.indices.filter { before.strokes.indices.contains($0) })
+        let strokes = picked.sorted().map { before.strokes[$0] }
+        guard !strokes.isEmpty else { return }
+        clearSelection()
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) { try? HandwritingText.recognize(strokes) }.value
+            guard let self else { return }
+            guard let result, !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                Log.warn("손글씨를 글자로 읽지 못했어요. 글씨를 조금 더 또박또박 써 보세요.")
+                return
+            }
+            // 그사이 필기가 바뀌었으면 그만둠 (다른 획을 지우지 않게)
+            guard self.pageViews.indices.contains(page), self.pageViews[page].ink.currentDrawing() == before else { return }
+            let bounds = PKDrawing(strokes: strokes).bounds
+            var box = PageElement(kind: .text, x: bounds.minX, y: bounds.minY,
+                                  width: max(80, bounds.width + 16), height: bounds.height)
+            box.text = result.text
+            box.fontSize = min(64, max(12, (result.lineHeight * 0.78).rounded()))
+            box.textColor = RGBAColor(strokes[0].ink.color)
+            box.height = ElementRenderer.fittedHeight(box)
+            var after = before
+            after.strokes = before.strokes.enumerated().filter { !picked.contains($0.offset) }.map(\.element)
+            self.history.beginUndoGrouping()
+            self.commit(after, previous: before, page: page, name: "텍스트로 바꾸기")
+            self.elements.placeFinished(box, page: page, name: "텍스트로 바꾸기")
+            self.history.endUndoGrouping()
+        }
     }
 
     private func recolorSelection() {
@@ -1280,6 +1328,40 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         case .switchPrevious: tools.switchToPrevious()
         default: break
         }
+    }
+
+    // MARK: 도형 자동 보정 (그리다가 펜을 잠깐 멈추면)
+
+    private var shapeHoldTimer: Timer?
+    private var shapeHoldAnchor: CGPoint?
+    private var shapeSnapped = false
+
+    private func armShapeHold(at point: CGPoint) {
+        shapeHoldTimer?.invalidate()
+        guard AppSettings.shared.shapeSnap, tools.tool == .pen || tools.tool == .highlighter else { return }
+        shapeHoldAnchor = point
+        let timer = Timer(timeInterval: 0.55, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.snapHeldShape() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        shapeHoldTimer = timer
+    }
+
+    private func disarmShapeHold() {
+        shapeHoldTimer?.invalidate()
+        shapeHoldTimer = nil
+        shapeHoldAnchor = nil
+    }
+
+    private func snapHeldShape() {
+        shapeHoldTimer = nil
+        guard case .drawing(let pageView, _) = action, !shapeSnapped,
+              let result = builder?.snappedToShape() else { return }
+        builder = result.builder
+        shapeSnapped = true
+        wetView.setActive(result.builder.makeStroke(), page: pageView)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        PencilFeedback.merge(in: pageView, at: shapeHoldAnchor ?? .zero)
     }
 
     // MARK: 유리 돋보기

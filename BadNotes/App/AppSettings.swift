@@ -56,6 +56,10 @@ final class AppSettings {
     var straightHighlighter: Bool {
         didSet { UserDefaults.standard.set(straightHighlighter, forKey: Keys.straightHighlighter) }
     }
+    /// 그리고 펜을 잠깐 멈추면 반듯한 도형으로
+    var shapeSnap: Bool {
+        didSet { UserDefaults.standard.set(shapeSnap, forKey: Keys.shapeSnap) }
+    }
 
     /// 책처럼 한 장(가로면 두 장)씩 넘기기. 끄면 세로로 이어서 스크롤
     var pageTurn: Bool {
@@ -97,6 +101,7 @@ final class AppSettings {
         static let fingerDrawing = "fingerDrawing"
         static let tapToUndo = "tapToUndo"
         static let straightHighlighter = "straightHighlighter"
+        static let shapeSnap = "shapeSnap"
     }
 
     private init() {
@@ -107,6 +112,7 @@ final class AppSettings {
         fingerDrawing = defaults.bool(forKey: Keys.fingerDrawing)
         tapToUndo = defaults.object(forKey: Keys.tapToUndo) as? Bool ?? true
         straightHighlighter = defaults.object(forKey: Keys.straightHighlighter) as? Bool ?? true
+        shapeSnap = defaults.object(forKey: Keys.shapeSnap) as? Bool ?? true
         pageTurn = defaults.object(forKey: Keys.pageTurn) as? Bool ?? true
         zoomLocked = defaults.bool(forKey: Keys.zoomLocked)
         newFormat = NoteFormat(rawValue: defaults.string(forKey: Keys.newFormat) ?? "") ?? .pdf

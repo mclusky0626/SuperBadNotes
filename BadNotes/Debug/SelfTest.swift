@@ -402,6 +402,73 @@ nonisolated enum SelfTest {
         let sag = GelMemoSurface.localGravity(CGPoint(x: 0, y: 1), pose: turned)
         r.check("AI 웹 카드: 코드 울타리(```) 걷어 냄",
                 WebCardAI.clean("```html\n<p>안녕</p>\n```") == "<p>안녕</p>" && WebCardAI.clean("body{}") == "body{}")
+        // 도형 자동 보정: 손떨림을 섞은 획
+        func wobble(_ p: [CGPoint]) -> [CGPoint] {
+            p.enumerated().map { i, q in CGPoint(x: q.x + sin(CGFloat(i) * 1.7) * 1.8, y: q.y + cos(CGFloat(i) * 2.3) * 1.8) }
+        }
+        func along(_ corners: [CGPoint], step: CGFloat = 3) -> [CGPoint] {
+            zip(corners, corners.dropFirst()).flatMap { a, b -> [CGPoint] in
+                let n = max(1, Int(hypot(b.x - a.x, b.y - a.y) / step))
+                return (0..<n).map { i in CGPoint(x: a.x + (b.x - a.x) * CGFloat(i) / CGFloat(n), y: a.y + (b.y - a.y) * CGFloat(i) / CGFloat(n)) }
+            } + [corners.last!]
+        }
+        let circleStroke = wobble((0...90).map { i in
+            let t = CGFloat(i) / 90 * 2 * .pi + 0.3
+            return CGPoint(x: 300 + 80 * cos(t), y: 300 + 78 * sin(t))
+        })
+        let rectStroke = wobble(along([CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 103), CGPoint(x: 302, y: 220),
+                                       CGPoint(x: 98, y: 218), CGPoint(x: 101, y: 104)]))
+        let triStroke = wobble(along([CGPoint(x: 200, y: 50), CGPoint(x: 320, y: 250), CGPoint(x: 80, y: 250), CGPoint(x: 198, y: 56)]))
+        let lineStroke = wobble(along([CGPoint(x: 50, y: 400), CGPoint(x: 350, y: 404)]))
+        let scribble = (0...120).map { i in CGPoint(x: 100 + CGFloat(i) * 2, y: 100 + sin(CGFloat(i) / 3) * 40) }
+        let circle = ShapeRecognizer.recognize(circleStroke)
+        let rect = ShapeRecognizer.recognize(rectStroke)
+        let tri = ShapeRecognizer.recognize(triStroke)
+        let flat = ShapeRecognizer.recognize(lineStroke)
+        r.check("도형 보정: 원·네모·세모·선을 알아보고 낙서는 그대로",
+                circle?.name == "원" && rect?.name == "네모" && tri?.name == "삼각형" && flat?.name == "선"
+                && ShapeRecognizer.recognize(scribble) == nil,
+                "\(circle?.name ?? "-") \(rect?.name ?? "-") \(tri?.name ?? "-") \(flat?.name ?? "-") \(ShapeRecognizer.recognize(scribble)?.name ?? "-")")
+        if case .line(let a, let b)? = flat {
+            r.check("도형 보정: 거의 수평인 선은 수평으로", abs(a.y - b.y) < 0.01)
+        }
+        if case .polygon(let corners)? = rect {
+            let top = corners[1].y - corners[0].y
+            r.check("도형 보정: 네모는 직각으로 반듯하게", abs(top) < 0.01 && abs(corners[2].x - corners[1].x) < 0.01, "\(corners)")
+        }
+        // 손글씨 → 텍스트: 글자 테두리를 펜 획으로 따라 그린 것을 다시 읽음
+        do {
+            let outline = GlyphOutline.path(text: "HELLO 안녕", attributes: [.font: UIFont.systemFont(ofSize: 60, weight: .bold)],
+                                            in: CGRect(x: 40, y: 40, width: 500, height: 90))
+            var strokes: [PKStroke] = []
+            var current: [CGPoint] = []
+            func flush() {
+                if current.count > 1 {
+                    let pts = current.enumerated().map { i, p in
+                        PKStrokePoint(location: p, timeOffset: Double(i) * 0.01, size: CGSize(width: 3, height: 3),
+                                      opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+                    }
+                    strokes.append(PKStroke(ink: PKInk(.pen, color: .systemBlue), path: PKStrokePath(controlPoints: pts, creationDate: Date())))
+                }
+                current = []
+            }
+            outline.applyWithBlock { element in
+                let e = element.pointee
+                switch e.type {
+                case .moveToPoint: flush(); current = [e.points[0]]
+                case .addLineToPoint: current.append(e.points[0])
+                case .addQuadCurveToPoint: current.append(e.points[1])
+                case .addCurveToPoint: current.append(e.points[2])
+                case .closeSubpath: if let first = current.first { current.append(first) }
+                @unknown default: break
+                }
+            }
+            flush()
+            let read = try HandwritingText.recognize(strokes)
+            let text = read?.text.replacingOccurrences(of: " ", with: "").uppercased() ?? ""
+            r.check("손글씨 → 텍스트: 쓴 글자를 읽음", text.contains("ELLO") && text.contains("안녕") && (read?.lineHeight ?? 0) > 20,
+                    "\(read?.text ?? "nil") / \(read?.lineHeight ?? 0)")
+        }
         let resting = GelMemoSurface.sag(gravity: CGPoint(x: 0, y: 1), acceleration: .zero, pinned: false)
         let falling = GelMemoSurface.sag(gravity: CGPoint(x: 0, y: 1), acceleration: CGPoint(x: 0, y: 980), pinned: true)
         let speeding = GelMemoSurface.sag(gravity: CGPoint(x: 0, y: 1), acceleration: CGPoint(x: 600, y: 0), pinned: false)

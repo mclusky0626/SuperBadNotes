@@ -506,6 +506,11 @@ final class ElementController: NSObject, UITextViewDelegate {
         }
     }
 
+    /// 손글씨를 바꾼 텍스트 상자 등: 바로 넣고 고름 (실행 취소 기록 남김)
+    func placeFinished(_ element: PageElement, page: Int, name: String) {
+        place(element, page: page, edit: false, name: name)
+    }
+
     private func place(_ element: PageElement, page: Int, edit: Bool, name: String) {
         endEditing()
         let before = elements(page)

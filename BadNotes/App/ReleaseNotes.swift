@@ -12,6 +12,14 @@ struct AppRelease: Identifiable {
     var id: String { version }
 
     static let history = [
+        AppRelease(version: "1.6.5", changes: [
+            Change(icon: "triangle", title: "도형 자동 보정",
+                   detail: "펜으로 원·네모·세모·선을 그리고 끝에서 펜을 잠깐 멈추면 반듯한 도형으로 바뀌어요. 펜 설정의 세모 버튼으로 켜고 꺼요."),
+            Change(icon: "character.textbox", title: "손글씨를 텍스트로",
+                   detail: "올가미로 손글씨를 고르고 ‘텍스트로 바꾸기’를 누르면 같은 자리에 텍스트 상자로 바뀌어요. 실행 취소로 되돌릴 수 있어요."),
+            Change(icon: "menubar.rectangle", title: "도구를 바꿔도 노트가 안 밀려요",
+                   detail: "도구 설정 줄의 자리를 늘 비워 둬서 도구를 바꿀 때 노트가 아래로 밀리지 않아요.")
+        ]),
         AppRelease(version: "1.6.4", changes: [
             Change(icon: "magnifyingglass.circle", title: "유리 돋보기",
                    detail: "위 막대의 돋보기를 누르면 둥근 Liquid Glass 렌즈가 떠요. 끌고 다니면 그 아래 글씨와 필기가 크게 보이고, 두 번 탭하면 닫혀요."),

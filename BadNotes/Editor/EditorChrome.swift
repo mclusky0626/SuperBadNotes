@@ -49,14 +49,19 @@ struct EditorChrome: View {
                 topBar(compact: true)
                 ScrollView(.horizontal, showsIndicators: false) { topBar(compact: true).fixedSize() }
             }
-            if showsOptions {
-                ViewThatFits(in: .horizontal) {
-                    optionsBar
-                    ScrollView(.horizontal, showsIndicators: false) { optionsBar.fixedSize() }
-                        .scrollClipDisabled()
+            // 도구 설정 줄은 자리를 늘 비워 둠: 도구를 바꿀 때 막대 높이가 달라져 노트가 밀리지 않게
+            ZStack {
+                if showsOptions {
+                    ViewThatFits(in: .horizontal) {
+                        optionsBar
+                        ScrollView(.horizontal, showsIndicators: false) { optionsBar.fixedSize() }
+                            .scrollClipDisabled()
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
                 }
-                .transition(.move(edge: .top).combined(with: .opacity))
             }
+            .frame(height: 44)
+            .frame(maxWidth: .infinity)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
@@ -328,6 +333,8 @@ struct ToolOptionsBar: View {
                 GlassStrengthButton(title: "유리 진하기", value: $tools.glassPenStrength, tint: tools.currentColor)
                     .transition(.scale.combined(with: .opacity))
             }
+            toggleChip(nil, systemImage: "triangle", on: settings.shapeSnap) { settings.shapeSnap.toggle() }
+                .accessibilityLabel("도형 자동 보정: 그리고 펜을 잠깐 멈추면 반듯하게")
             separator
             widthChoices
             separator

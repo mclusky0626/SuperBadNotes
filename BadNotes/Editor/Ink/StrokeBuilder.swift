@@ -141,6 +141,24 @@ nonisolated struct StrokeBuilder {
         return copy
     }
 
+    /// 도형 자동 보정: 알아본 도형으로 바꾼 획 (못 알아보면 nil)
+    func snappedToShape() -> (builder: StrokeBuilder, shape: ShapeRecognizer.Shape)? {
+        guard let first = points.first, let last = points.last,
+              let shape = ShapeRecognizer.recognize(points.map(\.location)) else { return nil }
+        let middle = points[points.count / 2]
+        let outline = shape.points()
+        var copy = self
+        copy.points = outline.enumerated().map { i, location in
+            let t = Double(i) / Double(max(1, outline.count - 1))
+            return PKStrokePoint(location: location,
+                                 timeOffset: first.timeOffset + (last.timeOffset - first.timeOffset) * t,
+                                 size: middle.size, opacity: middle.opacity, force: middle.force,
+                                 azimuth: middle.azimuth, altitude: middle.altitude,
+                                 secondaryScale: middle.secondaryScale)
+        }
+        return (copy, shape)
+    }
+
     private func point(for sample: InputSample, pressure: CGFloat) -> PKStrokePoint {
         // 0 = 펜슬을 세움, 1 = 눕힘
         let tilt = 1 - min(1, max(0, sample.altitude / (.pi / 2)))
