@@ -12,6 +12,28 @@ struct AppRelease: Identifiable {
     var id: String { version }
 
     static let history = [
+        AppRelease(version: "1.6.4", changes: [
+            Change(icon: "magnifyingglass.circle", title: "유리 돋보기",
+                   detail: "위 막대의 돋보기를 누르면 둥근 Liquid Glass 렌즈가 떠요. 끌고 다니면 그 아래 글씨와 필기가 크게 보이고, 두 번 탭하면 닫혀요."),
+            Change(icon: "sparkles", title: "AI가 쓰는 웹 카드",
+                   detail: "웹 카드의 ‘직접 코딩’에서 만들고 싶은 것을 적으면 Apple Intelligence가 HTML·CSS·JavaScript를 써 줘요. 이미 있는 코드는 말로 고쳐 달라고 할 수 있어요."),
+            Change(icon: "square.3.layers.3d.bottom.filled", title: "맨 뒤로",
+                   detail: "메모지·텍스트 상자·사진 메뉴에 ‘맨 뒤로’를 넣었어요."),
+            Change(icon: "hand.raised", title: "젤 메모지가 더 자연스럽게",
+                   detail: "고정하지 않은 젤 메모지는 가만히 있을 때 늘어지지 않고, 움직이는 방향과 속도에 따라 출렁여요. 돌아간 메모지도 실제 아래쪽으로 쏠리고, 보이는 모양 그대로 서로 부딪혀요.")
+        ]),
+        AppRelease(version: "1.6.3", changes: [
+            Change(icon: "menubar.rectangle", title: "한 줄로 정리한 위 막대",
+                   detail: "AI 분석, 실행 취소, 링크·웹 카드·미니앱 넣기, 보기, 테마, 공유를 더 보기 메뉴를 열지 않고 위 막대에서 바로 눌러요. 도구 설정은 그 아래 가운데에 떠요."),
+            Change(icon: "drop.circle", title: "젤 메모지 합치기",
+                   detail: "메모지 메뉴에서 ‘닿으면 합치기’를 켠 젤 메모지끼리 닿으면 하나로 합쳐져요. 글자와 필기도 함께 옮겨져요. 메모지마다 따로 켜고 꺼요."),
+            Change(icon: "circle.circle", title: "젤 메모지 부딪히기",
+                   detail: "메모지 메뉴에서 ‘다른 메모지와 부딪히기’를 켜면 그 메모지는 다른 젤 메모지를 뚫고 지나가지 않고 밀어내요. 메모지마다 따로 켜요."),
+            Change(icon: "exclamationmark.shield", title: "필기·메모지가 사라지던 문제 수정",
+                   detail: "페이지를 추가하거나 표지를 바꾸면 다른 쪽의 필기, Liquid Glass 펜, 메모지, 카드가 저장 중에 사라지던 문제를 고쳤어요. 이제 저장할 때마다 모든 쪽을 다시 세어 보고, 하나라도 줄면 저장하지 않고 원본을 지켜요."),
+            Change(icon: "applepencil.squeeze", title: "Apple Pencil Pro",
+                   detail: "펜슬을 쥐면 펜슬 끝에 빠른 도구 팔레트가 떠요. 젤 메모지 위에 펜슬을 띄우면 그림자가 지고, 젤이 벽에 부딪히거나 합쳐질 때 펜슬이 톡 울려요.")
+        ]),
         AppRelease(version: "1.6.2.1", changes: [
             Change(icon: "rotate.right", title: "돌려도 맞게 쏠리는 젤 메모지",
                    detail: "iPad를 옆으로 돌려 세우면 젤 메모지가 위쪽이 된 변에 매달리고, 무게가 실제로 아래가 된 쪽으로 쏠려요.")

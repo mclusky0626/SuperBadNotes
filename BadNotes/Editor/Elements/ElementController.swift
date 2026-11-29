@@ -49,7 +49,10 @@ final class ElementController: NSObject, UITextViewDelegate {
         var name: String
     }
 
-    weak var host: ElementHost?
+    weak var host: ElementHost? {
+        didSet { watchGelMerges() }
+    }
+    private var mergeTimer: Timer?
     var tools: InkToolState?
     var editingChanged: ((Bool) -> Void)?
     var openAnchor: ((NoteAnchor) -> Void)?
@@ -750,6 +753,16 @@ final class ElementController: NSObject, UITextViewDelegate {
         presentMenu()
     }
 
+    /// 다른 상자·메모지·사진 뒤로 (필기와 종이 사이에서 가장 아래)
+    func sendSelectedToBack() {
+        guard let selected, let element = selectedElement else { return }
+        let before = elements(selected.page)
+        let after = [element] + before.filter { $0.id != selected.id }
+        guard after != before else { return }
+        commit(after, previous: before, page: selected.page, name: "맨 뒤로")
+        presentMenu()
+    }
+
     // MARK: 메뉴
 
     func menu() -> UIMenu? {
@@ -828,6 +841,22 @@ final class ElementController: NSObject, UITextViewDelegate {
                             self?.clearSelection()
                         }
                     }))
+                items.append(UIAction(title: "닿으면 합치기", image: UIImage(systemName: "drop.circle"),
+                                      state: element.gelMerge ? .on : .off) { [weak self] _ in
+                    self?.change("젤 합치기 설정") { memo in
+                        memo.gelMerge.toggle()
+                        if memo.gelMerge { memo.gelCollide = false }
+                    }
+                    self?.clearSelection()
+                })
+                items.append(UIAction(title: "다른 메모지와 부딪히기", image: UIImage(systemName: "circle.circle"),
+                                      state: element.gelCollide ? .on : .off) { [weak self] _ in
+                    self?.change("젤 부딪히기 설정") { memo in
+                        memo.gelCollide.toggle()
+                        if memo.gelCollide { memo.gelMerge = false }
+                    }
+                    self?.clearSelection()
+                })
                 items.append(UIAction(title: "윗부분 고정", image: UIImage(systemName: "pin"),
                                       state: element.gelPinned ? .on : .off) { [weak self] _ in
                     self?.toggleGelPin()
@@ -927,6 +956,9 @@ final class ElementController: NSObject, UITextViewDelegate {
         items.append(UIAction(title: "맨 앞으로", image: UIImage(systemName: "square.3.layers.3d.top.filled")) { [weak self] _ in
             self?.bringSelectedToFront()
         })
+        items.append(UIAction(title: "맨 뒤로", image: UIImage(systemName: "square.3.layers.3d.bottom.filled")) { [weak self] _ in
+            self?.sendSelectedToBack()
+        })
         items.append(UIAction(title: "삭제", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
             self?.deleteSelected()
         })
@@ -969,6 +1001,88 @@ final class ElementController: NSObject, UITextViewDelegate {
             host.elementPageView(page)?.selectionFrame.show(nil, zoom: 1)
             self.selected = nil
             host.elementHideMenu()
+        }
+    }
+
+    // MARK: 젤 메모지 합치기
+
+    /// 합치기를 켠 젤 메모지끼리 닿았는지 자주 살펴봄 (움직이는 동안 합쳐지게)
+    private func watchGelMerges() {
+        mergeTimer?.invalidate()
+        guard host != nil else { return }
+        let timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard self.host != nil else { self.mergeTimer?.invalidate(); return }
+                self.mergeTouchingGels()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        mergeTimer = timer
+    }
+
+    /// 합치기를 켠 젤 메모지 둘이 보이는 자리에서 겹치면 하나로 합침. 합친 것이 있으면 true
+    @discardableResult
+    func mergeTouchingGels() -> Bool {
+        guard let host, editing == nil, drag == nil, stirring == nil else { return false }
+        var merged = false
+        for page in host.elementDocument.pagesWithElements {
+            guard host.elementPageView(page) != nil else { continue }
+            let list = elements(page)
+            let gels = list.filter { $0.isGelMemo && $0.gelMerge && selected?.id != $0.id }
+            guard gels.count >= 2 else { continue }
+            let shown = gels.map { (element: $0, rect: editingFrame($0, page: page)) }
+            pairs: for i in shown.indices {
+                for j in shown.indices where j > i {
+                    let overlap = shown[i].rect.intersection(shown[j].rect)
+                    guard !overlap.isNull, overlap.width > 10, overlap.height > 10 else { continue }
+                    merge(shown[i], shown[j], page: page, list: list)
+                    merged = true
+                    break pairs
+                }
+            }
+        }
+        return merged
+    }
+
+    static func mergedGel(_ a: (element: PageElement, rect: CGRect),
+                          _ b: (element: PageElement, rect: CGRect)) -> PageElement {
+        // 큰 쪽이 바탕(색·재질·이름표)이 되고 작은 쪽을 흡수
+        let areaA = a.rect.width * a.rect.height, areaB = b.rect.width * b.rect.height
+        let (big, small) = areaA >= areaB ? (a, b) : (b, a)
+        let union = big.rect.union(small.rect)
+        var result = big.element
+        result.frame = union
+        let texts = [big.element.text, small.element.text].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        result.text = texts.joined(separator: "\n")
+        var strokes: [PKStroke] = []
+        for part in [big, small] {
+            guard let drawing = part.element.memoDrawing else { continue }
+            let shift = CGAffineTransform(translationX: part.rect.minX - union.minX, y: part.rect.minY - union.minY)
+            strokes += drawing.transformed(using: shift).strokes
+        }
+        result.memoDrawing = strokes.isEmpty ? nil : PKDrawing(strokes: strokes)
+        // 점성도는 넓이만큼 섞임
+        let bigArea = big.rect.width * big.rect.height, smallArea = small.rect.width * small.rect.height
+        result.gelViscosity = Double((CGFloat(big.element.gelViscosity) * bigArea + CGFloat(small.element.gelViscosity) * smallArea)
+            / max(1, bigArea + smallArea))
+        result.gelPinned = big.element.gelPinned && small.element.gelPinned
+        result.gelMerge = true
+        if result.hasText { result.height = max(result.height, ElementRenderer.fittedHeight(result)) }
+        return result
+    }
+
+    private func merge(_ a: (element: PageElement, rect: CGRect), _ b: (element: PageElement, rect: CGRect),
+                       page: Int, list: [PageElement]) {
+        let result = Self.mergedGel(a, b)
+        let absorbed = result.id == a.element.id ? b.element.id : a.element.id
+        var updated = list.filter { $0.id != absorbed }
+        guard let index = updated.firstIndex(where: { $0.id == result.id }) else { return }
+        updated[index] = result
+        commit(updated, previous: list, page: page, name: "젤 메모지 합치기")
+        if let view = host?.elementPageView(page)?.elementView(result.id) {
+            view.splashGel()
+            PencilFeedback.merge(in: view, at: CGPoint(x: view.bounds.midX, y: view.bounds.midY))
         }
     }
 

@@ -197,6 +197,9 @@ final class NoteDocument {
         elementsByPage[page] ?? []
     }
 
+    /// 요소가 하나라도 있는 페이지들
+    var pagesWithElements: [Int] { Array(elementsByPage.keys) }
+
     func updateElements(_ elements: [PageElement], page: Int) {
         elementsByPage[page] = elements.isEmpty ? nil : elements
         markChanged(page)

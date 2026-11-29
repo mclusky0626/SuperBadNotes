@@ -51,6 +51,10 @@ final class EditorBridge {
     var jumpRequest = 0
     /// 지금 배율 (페이지 맞춤 = 100)
     var zoomPercent = 100
+    /// 펜슬 프로를 쥐면(스퀴즈) 그 자리(창 좌표)에 빠른 도구 팔레트
+    var quickPalette: CGPoint?
+    /// 유리 돋보기를 띄웠는지
+    var lensVisible = false
     var zoomLocked = false
 
     /// 지금 연결된 편집기 (모드를 바꿀 때 예전 편집기가 새 연결을 지우지 않게)

@@ -201,6 +201,10 @@ final class ElementView: UIView {
     }
     func endStirring(cancelled: Bool) { gel?.endStir(cancelled: cancelled) }
     func resetGelShape() { gel?.resetShape() }
+    func splashGel() { gel?.splash() }
+    /// 펜슬이 젤 위에 떠 있음 (페이지 좌표)
+    func hoverGel(at pagePoint: CGPoint, z: CGFloat) { gel?.hover(at: pagePoint.applying(pageToLocal), z: z) }
+    func endGelHover() { gel?.endHover() }
 
     private func updatePanel(force: Bool = false) {
         if element.contentOnly {
@@ -232,7 +236,8 @@ final class ElementView: UIView {
             if force { surface.setMaterial(tint: element.fillColor.uiColor, strength: strength, clear: element.glassClear) }
             surface.paused = gelSelected || inkHeld
             let pageBounds = placement?.scene.bounds ?? superview?.bounds ?? .zero
-            surface.configure(frame: element.frame, page: pageBounds, pinned: element.gelPinned, viscosity: element.gelViscosity)
+            surface.configure(frame: element.frame, page: pageBounds, pinned: element.gelPinned, viscosity: element.gelViscosity,
+                              collides: element.gelCollide)
             surface.fit(bounds)
             return
         }

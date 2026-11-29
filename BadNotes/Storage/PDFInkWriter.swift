@@ -68,6 +68,8 @@ nonisolated enum PDFInkWriter {
             page.setBounds(box, for: .cropBox)
         }
         let bake = NoteFormat.bakesGlass(url)
+        // 저장 뒤 모든 쪽을 다시 세어 볼 기준 (손대지 않는 쪽은 그대로여야 함)
+        var expected = census(document)
 
         // 페이지를 넘겨준 문서는 쓰기가 끝날 때까지 살려 둠
         var sources: [PDFDocument] = []
@@ -77,6 +79,12 @@ nonisolated enum PDFInkWriter {
             }
             sources.append(source)
             document.insert(page, at: document.pageCount)
+            expected.append(Census(strokes: 0, elements: 0))
+        }
+        if !newPages.isEmpty {
+            // iOS PDFKit: 다른 문서의 페이지를 끼워 넣은 채 쓰면 원래 있던 주석의 /BNInk·/BNElements 값이
+            // 전부 빠진 채 저장됨 (필기·메모지가 통째로 사라지던 원인). 그래서 모든 쪽의 BadNotes 주석을 새로 만들어 붙임
+            try rebuildAnnotations(in: document, skipping: Set(pages.keys), bake: bake)
         }
 
         for (index, content) in pages.sorted(by: { $0.key < $1.key }) {
@@ -91,6 +99,8 @@ nonisolated enum PDFInkWriter {
             for old in ink.annotations + placed.annotations {
                 page.removeAnnotation(old)
             }
+            expected[index] = Census(strokes: content.drawing?.strokes.count ?? expected[index].strokes,
+                                     elements: content.elements?.count ?? expected[index].elements)
             if let elements = content.elements {
                 if !elements.isEmpty {
                     let pool = images.merging(placed.images) { a, _ in a }
@@ -116,6 +126,7 @@ nonisolated enum PDFInkWriter {
 
         guard document.write(to: temp) else { throw WriteError.writeFailed }
         try verify(temp, pageCount: document.pageCount, expected: pages)
+        try verifyCensus(temp, expected: expected)
         let bytes = (try? temp.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         try replace(url, with: temp)
         withExtendedLifetime(sources) {}
@@ -132,6 +143,7 @@ nonisolated enum PDFInkWriter {
         if document.isLocked { throw WriteError.locked }
         if PaperSpec.isBoard(document.documentAttributes) { throw WriteError.verifyFailed("화이트보드에는 표지를 넣을 수 없음") }
         let hadCover = PaperSpec.hasCover(document.documentAttributes)
+        var expected = census(document)
         let size = PageGeometry(page: first).canvasSize
         let coverData = PaperRenderer.coverPDF(cover, title: title, size: size)
         guard let source = PDFDocument(data: coverData), let page = source.page(at: 0) else { throw WriteError.unreadable }
@@ -149,6 +161,10 @@ nonisolated enum PDFInkWriter {
             document.removePage(at: 0)
         }
         document.insert(page, at: 0)
+        // 다른 문서의 페이지를 끼워 넣었으니 나머지 쪽 주석도 새로 (위 apply의 설명 참고)
+        try rebuildAnnotations(in: document, skipping: [0], bake: NoteFormat.bakesGlass(url))
+        if !hadCover { expected.insert(Census(strokes: 0, elements: 0), at: 0) }
+        expected[0] = Census(strokes: ink.drawing.strokes.count, elements: placed.elements.count)
         let geometry = PageGeometry(page: page)
         if !placed.elements.isEmpty {
             page.addAnnotation(try ElementAnnotation(elements: placed.elements, images: placed.images, geometry: geometry,
@@ -179,6 +195,7 @@ nonisolated enum PDFInkWriter {
               check.pageCount == pageCount else {
             throw WriteError.verifyFailed("표지를 바꾼 PDF를 다시 열 수 없음")
         }
+        try verifyCensus(temp, expected: expected)
         try replace(url, with: temp)
         withExtendedLifetime(source) {}
         return !hadCover
@@ -222,6 +239,55 @@ nonisolated enum PDFInkWriter {
                 if !missing.isEmpty {
                     throw WriteError.verifyFailed("\(index + 1)쪽 사진 \(missing.count)장이 빠짐")
                 }
+            }
+        }
+    }
+
+    // MARK: 모든 쪽 지키기
+
+    /// 한 쪽에 든 BadNotes 내용 수. 읽지 못한 주석은 세지 않음 (그대로 남겨 두니 저장 뒤에도 같음)
+    struct Census: Equatable {
+        var strokes: Int
+        var elements: Int
+    }
+
+    static func census(_ document: PDFDocument) -> [Census] {
+        (0..<document.pageCount).map { index in
+            guard let page = document.page(at: index) else { return Census(strokes: 0, elements: 0) }
+            return Census(strokes: InkPayload.read(from: page).drawing.strokes.count,
+                          elements: ElementPayload.read(from: page, images: false).elements.count)
+        }
+    }
+
+    /// 쓴 파일을 다시 열어 모든 쪽의 획·요소 수가 기대한 대로인지. 하나라도 줄었으면 저장을 버림 (원본 유지)
+    private static func verifyCensus(_ url: URL, expected: [Census]) throws {
+        guard let data = try? Data(contentsOf: url), let document = PDFDocument(data: data) else {
+            throw WriteError.verifyFailed("다시 열 수 없음")
+        }
+        let actual = census(document)
+        guard actual.count == expected.count else {
+            throw WriteError.verifyFailed("쪽수 \(actual.count) ≠ \(expected.count)")
+        }
+        for (index, (got, want)) in zip(actual, expected).enumerated() where got != want {
+            throw WriteError.verifyFailed("\(index + 1)쪽 내용이 사라질 뻔함 (획 \(got.strokes)/\(want.strokes), 요소 \(got.elements)/\(want.elements))")
+        }
+    }
+
+    /// 쪽마다 BadNotes 주석을 읽어서 떼고 같은 내용으로 새로 만들어 붙임 (skipping 쪽은 손대지 않음)
+    private static func rebuildAnnotations(in document: PDFDocument, skipping: Set<Int>, bake: Bool) throws {
+        for index in 0..<document.pageCount where !skipping.contains(index) {
+            guard let page = document.page(at: index) else { continue }
+            let ink = InkPayload.read(from: page)
+            let placed = ElementPayload.read(from: page)
+            guard !ink.annotations.isEmpty || !placed.annotations.isEmpty else { continue }
+            for old in ink.annotations + placed.annotations { page.removeAnnotation(old) }
+            let geometry = PageGeometry(page: page)
+            if !placed.elements.isEmpty {
+                page.addAnnotation(try ElementAnnotation(elements: placed.elements, images: placed.images,
+                                                         geometry: geometry, bakeGlass: bake))
+            }
+            if !ink.drawing.strokes.isEmpty {
+                page.addAnnotation(try InkAnnotation(drawing: ink.drawing, geometry: geometry, bakeGlass: bake))
             }
         }
     }

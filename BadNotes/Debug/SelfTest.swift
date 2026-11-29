@@ -32,6 +32,54 @@ nonisolated enum SelfTest {
         let description: String
     }
 
+    /// 진단: 문서를 열어 페이지 하나를 붙이고 저장한 뒤, 필기·요소가 남았는지 셈 (Documents 안 파일 이름)
+    @MainActor
+    private static func saveProbe(_ name: String) async {
+        let url = AppPaths.documents.appendingPathComponent(name)
+        func census(_ label: String) {
+            do {
+                let loaded = try NoteLoader.load(url)
+                let ink = loaded.drawings.values.reduce(0) { $0 + $1.strokes.count }
+                let els = loaded.elements.values.reduce(0) { $0 + $1.count }
+                print("[PROBE] \(label): 쪽 \(loaded.pdf.pageCount), 획 \(ink), 요소 \(els), 문제 \(loaded.problems)")
+            } catch { print("[PROBE] \(label): 읽기 실패 \(error)") }
+        }
+        census("저장 전")
+        let copy = url.deletingLastPathComponent().appendingPathComponent("probe-copy." + url.pathExtension)
+        func variant(_ label: String, _ body: () throws -> Void) {
+            try? FileManager.default.removeItem(at: copy)
+            try? FileManager.default.copyItem(at: url, to: copy)
+            do { try body() } catch { print("[PROBE] \(label) 실패: \(error)") }
+            if let loaded = try? NoteLoader.load(copy) {
+                print("[PROBE] \(label): 쪽 \(loaded.pdf.pageCount), 획 \(loaded.drawings.values.reduce(0) { $0 + $1.strokes.count }), 요소 \(loaded.elements.values.reduce(0) { $0 + $1.count })")
+            }
+        }
+        variant("그냥 다시 쓰기") { _ = try PDFInkWriter.apply(content: [:], images: [:], to: copy) }
+        variant("빈 쪽 붙이기") {
+            _ = try PDFInkWriter.apply(content: [:], images: [:], appending: [PaperRenderer.pagePDF(PaperSpec(template: .blank, tone: .white, width: 600, height: 800))], to: copy)
+        }
+        variant("PDFKit만: 붙이고 쓰기") {
+            let doc = PDFDocument(data: try Data(contentsOf: copy))!
+            let one = PDFDocument(data: PaperRenderer.pagePDF(PaperSpec(template: .blank, tone: .white, width: 600, height: 800)))!
+            doc.insert(one.page(at: 0)!, at: doc.pageCount)
+            print("[PROBE]   메모리 안 주석 수: \((0..<doc.pageCount).reduce(0) { $0 + (doc.page(at: $1)?.annotations.count ?? 0) })")
+            _ = doc.write(to: copy)
+        }
+        variant("PDFKit만: 안 붙이고 쓰기") {
+            let doc = PDFDocument(data: try Data(contentsOf: copy))!
+            _ = doc.write(to: copy)
+        }
+        try? FileManager.default.removeItem(at: copy)
+        do {
+            let note = try await NoteDocument.open(url)
+            print("[PROBE] 열린 문서: 획 있는 쪽 \((0..<note.pageCount).filter { !note.drawing(for: $0).strokes.isEmpty }.count)")
+            note.appendPage()
+            await note.flush(reason: "진단")
+            census("페이지 추가 후")
+        } catch { print("[PROBE] 열기 실패 \(error)") }
+        print("[PROBE] DONE")
+    }
+
     static func run() async {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("-BNCanvasProbe") {
@@ -40,6 +88,10 @@ nonisolated enum SelfTest {
         }
         if let i = args.firstIndex(of: "-BNCompare"), i + 1 < args.count {
             await compare(args[i + 1])
+            return
+        }
+        if let i = args.firstIndex(of: "-BNSaveProbe"), i + 1 < args.count {
+            await saveProbe(args[i + 1])
             return
         }
         let results = Results()
@@ -310,6 +362,61 @@ nonisolated enum SelfTest {
                 && simd_dot(simd_normalize(body.center - right), simd_normalize(SIMD2(-0.95, 0.1))) > 0.95)
         body.advance(gravity: CGPoint(x: -0.7, y: 0.66), pinned: true, bounds: field, dt: 1.0 / 60)
         r.check("젤 메모지: 대각선 근처에서는 붙는 변이 흔들리지 않음", body.hingeEdge == 1)
+        var mergeA = PageElement(kind: .sticky, x: 100, y: 100, width: 120, height: 100)
+        mergeA.gelMemo = true; mergeA.fill = .glass; mergeA.gelMerge = true; mergeA.text = "위"
+        mergeA.gelViscosity = 0
+        mergeA.memoDrawing = PKDrawing(strokes: [PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: [
+            PKStrokePoint(location: CGPoint(x: 10, y: 10), timeOffset: 0, size: CGSize(width: 3, height: 3), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2),
+            PKStrokePoint(location: CGPoint(x: 40, y: 20), timeOffset: 0.1, size: CGSize(width: 3, height: 3), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        ], creationDate: Date()))])
+        var mergeB = PageElement(kind: .sticky, x: 0, y: 0, width: 60, height: 50)
+        mergeB.gelMemo = true; mergeB.fill = .glass; mergeB.gelMerge = true; mergeB.text = "아래"
+        mergeB.gelViscosity = 1
+        let shownB = CGRect(x: 200, y: 170, width: 60, height: 50)
+        let merged = ElementController.mergedGel((mergeA, mergeA.frame), (mergeB, shownB))
+        r.check("젤 합치기: 큰 메모지가 남고 둘을 감싸는 크기", merged.id == mergeA.id && merged.x == 100 && merged.y == 100
+                && merged.width == 160 && merged.height >= 120)
+        r.check("젤 합치기: 글자·필기·점성도를 이어받음", merged.text == "위\n아래" && merged.memoDrawing?.strokes.count == 1
+                && merged.gelViscosity > 0.15 && merged.gelViscosity < 0.4 && merged.gelMerge)
+        var leftGel = GelMemoBody(frame: CGRect(x: 100, y: 300, width: 100, height: 80))
+        var rightGel = GelMemoBody(frame: CGRect(x: 170, y: 300, width: 100, height: 80))
+        for _ in 0..<120 {
+            leftGel.advance(gravity: CGPoint(x: 1, y: 0), pinned: false, bounds: field, dt: 1.0 / 60)
+            rightGel.advance(gravity: CGPoint(x: -1, y: 0), pinned: false, bounds: field, dt: 1.0 / 60)
+            let leftHull = ConvexHull.hull(leftGel.points.map { CGPoint(x: $0.x, y: $0.y) })
+            let rightHull = ConvexHull.hull(rightGel.points.map { CGPoint(x: $0.x, y: $0.y) })
+            if let shift = ConvexHull.separation(leftHull, from: rightHull) {
+                leftGel.push(by: shift / 2)
+                rightGel.push(by: -shift / 2)
+            }
+        }
+        let finalLeft = ConvexHull.hull(leftGel.points.map { CGPoint(x: $0.x, y: $0.y) })
+        let finalRight = ConvexHull.hull(rightGel.points.map { CGPoint(x: $0.x, y: $0.y) })
+        let depth = ConvexHull.separation(finalLeft, from: finalRight).map { simd_length($0) } ?? 0
+        r.check("젤 부딪히기: 서로 밀어붙여도 겹치지 않음", depth < 3, "겹친 깊이 \(depth)")
+        // 기울어진 두 다각형이 상자로는 겹쳐도 실제로는 안 닿으면 밀지 않음
+        let diamond = ConvexHull.hull([CGPoint(x: 50, y: 0), CGPoint(x: 100, y: 50), CGPoint(x: 50, y: 100), CGPoint(x: 0, y: 50)])
+        let cornerBox = ConvexHull.hull([CGPoint(x: 85, y: 85), CGPoint(x: 140, y: 85), CGPoint(x: 140, y: 140), CGPoint(x: 85, y: 140)])
+        r.check("젤 부딪히기: 보이는 모양 기준 (허공에 안 부딪힘)", ConvexHull.separation(diamond, from: cornerBox) == nil)
+        let turned = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0)
+        let sag = GelMemoSurface.localGravity(CGPoint(x: 0, y: 1), pose: turned)
+        r.check("AI 웹 카드: 코드 울타리(```) 걷어 냄",
+                WebCardAI.clean("```html\n<p>안녕</p>\n```") == "<p>안녕</p>" && WebCardAI.clean("body{}") == "body{}")
+        let resting = GelMemoSurface.sag(gravity: CGPoint(x: 0, y: 1), acceleration: .zero, pinned: false)
+        let falling = GelMemoSurface.sag(gravity: CGPoint(x: 0, y: 1), acceleration: CGPoint(x: 0, y: 980), pinned: true)
+        let speeding = GelMemoSurface.sag(gravity: CGPoint(x: 0, y: 1), acceleration: CGPoint(x: 600, y: 0), pinned: false)
+        let hanging = GelMemoSurface.sag(gravity: CGPoint(x: 0, y: 1), acceleration: .zero, pinned: true)
+        r.check("젤 메모지: 고정 안 하면 가만히 있을 땐 안 늘어지고, 가속하면 뒤로 쏠림",
+                resting == .zero && abs(falling.y) < 0.01 && speeding.x < -0.5 && abs(speeding.y) < 0.01 && hanging.y == 1,
+                "\(resting) \(falling) \(speeding) \(hanging)")
+        r.check("젤 메모지: 90도 돌아가면 쏠림도 메모지 옆쪽으로", abs(sag.x - 1) < 0.01 && abs(sag.y) < 0.01, "\(sag)")
+        var collider = mergeA
+        collider.gelCollide = true
+        r.check("젤 부딪히기 설정: 메모지마다 저장",
+                try JSONDecoder().decode(PageElement.self, from: JSONEncoder().encode(collider)).gelCollide)
+        let mergeData = try JSONEncoder().encode(mergeA)
+        r.check("젤 합치기 설정: 메모지마다 저장", try JSONDecoder().decode(PageElement.self, from: mergeData).gelMerge
+                && !PageElement(kind: .sticky, x: 0, y: 0, width: 10, height: 10).gelMerge)
         body = GelMemoBody(frame: rest)
         var compressed = false, spread = false, rebounded = false, touchWall = false
         var previousHeight = rest.height
@@ -1068,6 +1175,52 @@ nonisolated enum SelfTest {
         let one = PKDrawing(strokes: [line(.pen, .black, CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 100), width: 8)])
         let two = PKDrawing(strokes: one.strokes + [line(.pen, .black, CGPoint(x: 100, y: 200), CGPoint(x: 300, y: 200), width: 8)])
         func strokesInFile(_ page: Int) -> Int { (try? NoteLoader.load(url))?.drawings[page]?.strokes.count ?? 0 }
+        // 페이지 추가·표지 바꾸기에서 다른 쪽 필기·요소가 사라지던 문제 (iOS PDFKit이 끼워 넣은 쪽이 있으면 사용자 키를 버림)
+        do {
+            // 실제로 사라지던 노트처럼: 공책 종이 여러 쪽 + 큰 사진 (작은 파일에서는 PDFKit 버그가 안 드러남)
+            let keepURL = root.appendingPathComponent("Keep.badnote")
+            let spec = PaperSpec(template: .ruledNarrow, tone: .white, width: 600, height: 800)
+            try PaperRenderer.notebookPDF(name: "보존", cover: nil, paper: spec).write(to: keepURL)
+            _ = try PDFInkWriter.apply(content: [:], images: [:], appending: (0..<12).map { _ in PaperRenderer.pagePDF(spec) }, to: keepURL)
+            var memo = PageElement(kind: .sticky, x: 40, y: 40, width: 120, height: 90)
+            memo.text = "남아야 함"
+            let noise = UIGraphicsImageRenderer(size: CGSize(width: 1600, height: 1600), format: {
+                let f = UIGraphicsImageRendererFormat(); f.scale = 1; return f }()).pngData { context in
+                var generator = SystemRandomNumberGenerator()
+                for y in stride(from: 0, to: 1600, by: 4) {
+                    for x in stride(from: 0, to: 1600, by: 4) {
+                        UIColor(red: .random(in: 0...1, using: &generator), green: .random(in: 0...1, using: &generator),
+                                blue: .random(in: 0...1, using: &generator), alpha: 0.99).setFill()
+                        context.fill(CGRect(x: x, y: y, width: 4, height: 4))
+                    }
+                }
+            }
+            var photo = PageElement(kind: .image, x: 40, y: 400, width: 300, height: 300)
+            var pool: [String: Data] = [:]
+            if let prepared = ElementImages.prepare(noise) { photo.imageID = prepared.id; pool[prepared.id] = prepared.data }
+            var glassLine = line(.pen, .black, CGPoint(x: 60, y: 300), CGPoint(x: 260, y: 300), width: 10)
+            glassLine.randomSeed = GlassInk.seed(strength: 0.5)
+            let kept = PKDrawing(strokes: two.strokes + [glassLine])
+            for page in [0, 5] {
+                _ = try PDFInkWriter.apply(content: [page: PageContent(drawing: kept, elements: [memo, photo])], images: pool, to: keepURL)
+            }
+            let blank = PaperRenderer.pagePDF(spec)
+            _ = try PDFInkWriter.apply(content: [:], images: [:], appending: [blank], to: keepURL)
+            var loaded = try NoteLoader.load(keepURL)
+            r.check("페이지를 붙여도 다른 쪽 필기·유리 획·메모지가 남음",
+                    loaded.drawings[0]?.strokes.count == 3 && loaded.elements[0]?.count == 2
+                    && loaded.drawings[5]?.strokes.count == 3 && loaded.elements[5]?.count == 2
+                    && loaded.drawings[0]?.strokes.contains(where: GlassInk.isGlass) == true,
+                    "획 \(loaded.drawings[0]?.strokes.count ?? 0), 요소 \(loaded.elements[0]?.count ?? 0)")
+            let pagesBefore = loaded.pdf.pageCount
+            try PDFInkWriter.replaceCover(of: keepURL, with: .navy, title: "표지")
+            loaded = try NoteLoader.load(keepURL)
+            r.check("표지를 넣어도 다른 쪽 필기·메모지가 남음 (한 쪽씩 밀림)",
+                    loaded.pdf.pageCount == pagesBefore + 1 && loaded.drawings[1]?.strokes.count == 3 && loaded.elements[1]?.count == 2
+                    && loaded.drawings[6]?.strokes.count == 3,
+                    "쪽 \(loaded.pdf.pageCount), 획 \(loaded.drawings[1]?.strokes.count ?? 0)")
+            try? FileManager.default.removeItem(at: AppPaths.backups.appendingPathComponent(AppPaths.key(for: keepURL)))
+        }
         func journalPages() -> [Int: PKDrawing] { DrawingJournal(documentURL: url).load().pages }
         func isSaved(_ state: NoteDocument.SaveState) -> Bool {
             if case .saved(.some) = state { return true }

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import simd
 
 /// A damped bulk wave and a local crest/trough left by the finger. Points for
 /// the wake are memo-local; bulk displacement is expressed in fractions of gravity.
@@ -114,6 +115,28 @@ private struct LiquidMemoGlass: View {
     }
 }
 
+/// 같은 페이지에서 '부딪히기'를 켠 젤 메모지들이 지금 차지한 자리 (페이지 좌표)
+@MainActor
+enum GelColliders {
+    /// 보이는 유리 테두리의 볼록 껍질 (페이지 좌표)
+    private static var rects: [ObjectIdentifier: [ObjectIdentifier: [SIMD2<Double>]]] = [:]
+
+    static func set(_ hull: [SIMD2<Double>]?, for surface: GelMemoSurface, on page: UIView) {
+        rects[ObjectIdentifier(page), default: [:]][ObjectIdentifier(surface)] = hull
+    }
+
+    static func remove(_ surface: GelMemoSurface) {
+        let id = ObjectIdentifier(surface)
+        for key in rects.keys { rects[key]?[id] = nil }
+        rects = rects.filter { !$0.value.isEmpty }
+    }
+
+    static func others(than surface: GelMemoSurface, on page: UIView) -> [[SIMD2<Double>]] {
+        let id = ObjectIdentifier(surface)
+        return (rects[ObjectIdentifier(page)] ?? [:]).filter { $0.key != id }.map(\.value)
+    }
+}
+
 final class GelMemoSurface: UIView {
     #if targetEnvironment(simulator) && DEBUG
     private static let simulateTilt = ProcessInfo.processInfo.arguments.contains("-BNGelTiltDemo")
@@ -128,6 +151,9 @@ final class GelMemoSurface: UIView {
     private let appearance: LiquidMemoAppearance
     private var paper: CGRect = .zero
     private var pinned = true
+    private var collides = false
+    /// 지금 보이는 유리 테두리의 볼록 껍질 (페이지 좌표). 부딪히기에 씀
+    private(set) var hull: [SIMD2<Double>] = []
     var paused = false { didSet { if oldValue != paused { render() } } }
     private var body: GelMemoBody?
     private var walls: CGRect = .zero
@@ -137,8 +163,20 @@ final class GelMemoSurface: UIView {
     private var last: CFTimeInterval?
     private var flow = MemoLiquidFlow()
     private var finger: CGPoint?
+    private var hoverPoint: CGPoint?
     private var link: CADisplayLink?
     private var drops: [UIView] = []
+    /// 펜슬을 띄워 두면 젤 위에 생기는 그림자
+    private let hoverShadow: UIView = {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = UIColor.black
+        view.alpha = 0
+        view.layer.shadowColor = UIColor.black.cgColor
+        view.layer.shadowOpacity = 1
+        view.layer.shadowOffset = .zero
+        return view
+    }()
 
     init(tint: UIColor, strength: Double, clear: Bool, placement: GlassPlacement?) {
         appearance = LiquidMemoAppearance(tint: tint, strength: strength, clear: clear)
@@ -151,6 +189,40 @@ final class GelMemoSurface: UIView {
         backgroundColor = .clear
         content.backgroundColor = .clear
         addSubview(content)
+        addSubview(hoverShadow)
+    }
+
+    // MARK: Apple Pencil Pro
+
+    /// 펜슬이 떠 있음: 가까울수록 작고 진한 그림자, 표면이 그쪽으로 살짝 끌림. z = 0(닿기 직전) ~ 1(멀리)
+    func hover(at point: CGPoint, z: CGFloat) {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        let near = 1 - min(1, max(0, z))
+        let size = 10 + 26 * (1 - near)
+        hoverShadow.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        hoverShadow.layer.cornerRadius = size / 2
+        hoverShadow.layer.shadowRadius = 4 + 10 * (1 - near)
+        hoverShadow.center = point.applying(surfacePose)
+        hoverShadow.alpha = 0.06 + 0.16 * near
+        bringSubviewToFront(hoverShadow)
+        if let last = hoverPoint {
+            flow.push(at: point, by: CGPoint(x: (point.x - last.x) * 0.35 * near, y: (point.y - last.y) * 0.35 * near))
+        }
+        hoverPoint = point
+        render()
+    }
+
+    func endHover() {
+        hoverPoint = nil
+        UIView.animate(withDuration: 0.2) { self.hoverShadow.alpha = 0 }
+    }
+
+    /// 합쳐졌을 때 한 번 크게 출렁
+    func splash() {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        flow.push(at: CGPoint(x: paper.midX, y: paper.midY), by: CGPoint(x: 14, y: -10))
+        body?.wobble(150)
+        render()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -196,8 +268,10 @@ final class GelMemoSurface: UIView {
         render()
     }
 
-    func configure(frame: CGRect, page: CGRect, pinned: Bool, viscosity: Double) {
+    func configure(frame: CGRect, page: CGRect, pinned: Bool, viscosity: Double, collides: Bool = false) {
         self.viscosity = viscosity
+        self.collides = collides
+        if !collides { GelColliders.remove(self) }
         walls = page
         if !frame.isEmpty, body?.rest != frame || self.pinned != pinned {
             body = GelMemoBody(frame: frame)
@@ -223,6 +297,7 @@ final class GelMemoSurface: UIView {
         link?.invalidate()
         link = nil
         last = nil
+        GelColliders.remove(self)
         if window != nil {
             let link = CADisplayLink(target: TickTarget(self), selector: #selector(TickTarget.update(_:)))
             link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
@@ -260,15 +335,68 @@ final class GelMemoSurface: UIView {
         advance(gravity: gravity, dt: dt)
     }
 
+    /// 유리가 쏠리는 방향은 실제 중력. 메모지가 돌아가 있으면 메모지 안쪽 좌표로 되돌려서 넣음
+    /// (안 그러면 90도 돌아간 메모지도 처음 윗변이 계속 오목함)
+    static func localGravity(_ gravity: CGPoint, pose: CGAffineTransform) -> CGPoint {
+        let angle = atan2(pose.b, pose.a)
+        let c = cos(-angle), s = sin(-angle)
+        return CGPoint(x: gravity.x * c - gravity.y * s, y: gravity.x * s + gravity.y * c)
+    }
+
+    /// 유리가 쏠리는 쪽 (중력 단위). 안에서 느끼는 중력 = 중력 − 가속도 (같이 떨어지면 안 쏠림).
+    /// 고정 안 한 메모지는 바닥에 받쳐 있어도 축 늘어지지 않게 가속도만 씀:
+    /// 속도를 내면 뒤로 쏠리고, 벽에 부딪혀 멈추면 앞으로 출렁임
+    static func sag(gravity: CGPoint, acceleration: CGPoint, pinned: Bool) -> CGPoint {
+        let inertia = CGPoint(x: -acceleration.x / 980, y: -acceleration.y / 980)
+        var target = pinned ? CGPoint(x: gravity.x + inertia.x, y: gravity.y + inertia.y) : inertia
+        let length = hypot(target.x, target.y)
+        if length > 1.3 { target = CGPoint(x: target.x * 1.3 / length, y: target.y * 1.3 / length) }
+        return target
+    }
+
+    private var lastVelocity: SIMD2<Double>?
+    private var acceleration = CGPoint.zero
+
     func advance(gravity: CGPoint, dt: CGFloat) {
-        var changed = flow.advance(toward: gravity, dt: dt, viscosity: viscosity)
+        var changed = false
         if !UIAccessibility.isReduceMotionEnabled, !paused, let old = body?.points {
             body?.advance(gravity: gravity, pinned: pinned, bounds: walls, dt: dt, viscosity: viscosity)
+            if collides, let page = superview?.superview, !hull.isEmpty {
+                // 보이는 유리 테두리끼리 부딪힘 (네모 상자가 아니라서 허공에 부딪히지 않음)
+                for other in GelColliders.others(than: self, on: page) {
+                    if let shift = ConvexHull.separation(hull, from: other) {
+                        body?.push(by: shift / 2)
+                        hull = hull.map { $0 + shift / 2 }
+                    }
+                }
+            }
+            if let body, body.impact.speed > 220, let page = superview?.superview {
+                // 벽에 세게 부딪히면 펜슬 프로가 톡
+                let at = CGPoint(x: body.impact.at.x, y: body.impact.at.y)
+                PencilFeedback.bump(in: page, at: at)
+            }
             if let body, body.points != old {
                 displayPose?(body.pose)
                 changed = true
             }
+            if let body {
+                // 가속도는 들쭉날쭉해서 부드럽게 걸러 씀
+                let velocity = body.centerVelocity
+                if let lastVelocity, dt > 0 {
+                    let raw = (velocity - lastVelocity) / Double(max(dt, 1.0 / 120))
+                    let blend = min(1, Double(dt) * 18)
+                    acceleration.x += (CGFloat(raw.x) - acceleration.x) * blend
+                    acceleration.y += (CGFloat(raw.y) - acceleration.y) * blend
+                }
+                lastVelocity = velocity
+            }
+        } else {
+            lastVelocity = nil
+            acceleration = .zero
         }
+        let world = Self.sag(gravity: gravity, acceleration: acceleration, pinned: pinned)
+        let tilted = !paused && body != nil ? Self.localGravity(world, pose: body!.pose) : world
+        if flow.advance(toward: tilted, dt: dt, viscosity: viscosity) { changed = true }
         if changed { render() }
     }
 
@@ -285,6 +413,24 @@ final class GelMemoSurface: UIView {
         // as text and Pencil ink. UIKit moves their common parent exactly once.
         materialView.frame = local.boundingBoxOfPath.insetBy(dx: -1, dy: -1).integral
         appearance.outline = local
+        if collides, let holder = superview, let page = holder.superview {
+            // 테두리 곡선의 점들(조절점 포함)로 볼록 껍질 → 페이지 좌표
+            var samples: [CGPoint] = []
+            local.applyWithBlock { element in
+                let e = element.pointee
+                let count: Int
+                switch e.type {
+                case .moveToPoint, .addLineToPoint: count = 1
+                case .addQuadCurveToPoint: count = 2
+                case .addCurveToPoint: count = 3
+                default: count = 0
+                }
+                for i in 0..<count { samples.append(e.points[i]) }
+            }
+            let origin = holder.frame.origin
+            hull = ConvexHull.hull(samples.map { CGPoint(x: $0.x + origin.x, y: $0.y + origin.y) })
+            GelColliders.set(hull, for: self, on: page)
+        }
     }
 
     private func drop(at origin: CGPoint, drag: CGPoint) {

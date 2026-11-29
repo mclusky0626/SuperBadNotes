@@ -3,7 +3,8 @@
 //  BadNotes
 //
 //  편집 화면 위에 떠 있는 유리 막대들.
-//  - 위: [서재로 · 실행 취소 · 다시 실행 · 페이지 추가]  [도구 · 색 · 굵기]  [테마 · 설정 · 로그]
+//  - 위 (굿노트처럼 한 줄 가득): [서재 · 페이지 · AI · 실행 취소]  [도구 · 넣기]  [보기 · 테마 · 공유 · 페이지 추가 · 더 보기]
+//  - 그 아래 가운데: 고른 도구의 설정 (색 · 굵기 …)
 //  - 아래: 제목 · 쪽수 · 저장 상태 (누르면 페이지 이동)
 //
 
@@ -41,34 +42,26 @@ struct EditorChrome: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            // 넓은 창에서는 도구·실행 취소·옵션이 한 줄을 함께 쓴다.
-            HStack(spacing: 6) {
-                topBar
-                undoPill
-                if showsOptions { optionsBar.fixedSize(horizontal: true, vertical: false) }
+        VStack(spacing: 4) {
+            // 굿노트처럼 위 한 줄에 자주 쓰는 것을 다 꺼내 둠. 좁으면 덜 쓰는 것을 묶고, 그래도 좁으면 옆으로 밀기
+            ViewThatFits(in: .horizontal) {
+                topBar(compact: false)
+                topBar(compact: true)
+                ScrollView(.horizontal, showsIndicators: false) { topBar(compact: true).fixedSize() }
             }
-            VStack(spacing: 3) {
+            if showsOptions {
                 ViewThatFits(in: .horizontal) {
-                    topBar
-                    ScrollView(.horizontal, showsIndicators: false) { topBar.fixedSize() }
+                    optionsBar
+                    ScrollView(.horizontal, showsIndicators: false) { optionsBar.fixedSize() }
+                        .scrollClipDisabled()
                 }
-                HStack(spacing: 6) {
-                    undoPill
-                    if showsOptions {
-                        ViewThatFits(in: .horizontal) {
-                            optionsBar
-                            ScrollView(.horizontal, showsIndicators: false) { optionsBar.fixedSize() }
-                                .scrollClipDisabled()
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
         .animation(spring, value: optionsID)
+        .animation(spring, value: showsOptions)
     }
 
     private var showsOptions: Bool {
@@ -88,16 +81,34 @@ struct EditorChrome: View {
 
     // MARK: 위 막대
 
-    private var topBar: some View {
-        HStack(spacing: 6) {
+    private func topBar(compact: Bool) -> some View {
+        HStack(spacing: 2) {
+            // 왼쪽: 나가기 · 페이지 · AI · 실행 취소
             barButton("chevron.backward", label: "서재로", action: onClose)
             if !isBoard {
                 barButton("number", label: "페이지 이동") { bridge.requestJump() }
             }
-            Spacer(minLength: 8)
+            barButton("sparkles", label: "AI 노트 분석", action: onAnalyze)
+            divider
+            barButton("arrow.uturn.backward", label: "실행 취소", action: bridge.undo)
+                .disabled(!bridge.canUndo)
+                .opacity(bridge.canUndo ? 1 : 0.35)
+            barButton("arrow.uturn.forward", label: "다시 실행", action: bridge.redo)
+                .disabled(!bridge.canRedo)
+                .opacity(bridge.canRedo ? 1 : 0.35)
+            Spacer(minLength: 6)
+            // 가운데: 도구 + 넣기
             ForEach(Array(shownTools.enumerated()), id: \.offset) { group, items in
                 if group > 0 { divider }
                 ForEach(items) { tool in toolButton(tool) }
+            }
+            divider
+            if compact {
+                insertMenu
+            } else {
+                linkMenu
+                barButton("globe", label: "웹 카드", action: onWebCard)
+                widgetMenu
             }
             if mode != .direct {
                 Text("필기: Apple 도구")
@@ -105,7 +116,18 @@ struct EditorChrome: View {
                     .foregroundStyle(.secondary)
                     .padding(.leading, 6)
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
+            // 오른쪽: 돋보기 · 보기 · 테마 · 공유 · 페이지 추가 · 더 보기
+            if mode == .direct {
+                barButton(bridge.lensVisible ? "magnifyingglass.circle.fill" : "magnifyingglass.circle",
+                          label: bridge.lensVisible ? "유리 돋보기 닫기" : "유리 돋보기",
+                          tint: bridge.lensVisible ? themes.accent : nil) {
+                    withAnimation(spring) { bridge.lensVisible.toggle() }
+                }
+            }
+            if !isBoard { viewMenu }
+            if !compact { barButton("paintpalette", label: "테마", action: onTheme) }
+            shareButton
             if !isBoard {
                 barButton("doc.badge.plus", label: "페이지 추가", action: onAddPage)
             }
@@ -113,11 +135,87 @@ struct EditorChrome: View {
                 barButton("exclamationmark.triangle.fill", label: "로그", tint: .red, action: onLog)
                     .transition(.scale.combined(with: .opacity))
             }
-            moreMenu
+            moreMenu(compact: compact)
         }
         .padding(.horizontal, 8)
-        .frame(height: 46)
+        .frame(height: 50)
+        .frame(maxWidth: .infinity)
         .glassEffect(themes.glass, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    private func menuLabel(_ systemImage: String, chevron: Bool = false) -> some View {
+        HStack(spacing: 2) {
+            Image(systemName: systemImage).font(.system(size: 17, weight: .semibold))
+            if chevron { Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)) }
+        }
+        .foregroundStyle(Color.primary)
+        .frame(minWidth: 40, minHeight: 40)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var linkMenuItems: some View {
+        Button("노트 링크", systemImage: "link") { onNoteAnchor(false) }
+        Button("노트 미리보기", systemImage: "book.pages") { onNoteAnchor(true) }
+        Button("파일 링크", systemImage: "doc") { onFileAnchor() }
+    }
+
+    @ViewBuilder
+    private var widgetMenuItems: some View {
+        ForEach(NoteWidget.Kind.allCases) { kind in
+            Button(kind.title, systemImage: kind.icon) { onWidget(kind) }
+        }
+    }
+
+    private var linkMenu: some View {
+        Menu { linkMenuItems } label: { menuLabel("link") }
+            .menuIndicator(.hidden)
+            .accessibilityLabel("링크 넣기")
+    }
+
+    private var widgetMenu: some View {
+        Menu { widgetMenuItems } label: { menuLabel("square.grid.2x2") }
+            .menuIndicator(.hidden)
+            .accessibilityLabel("미니앱 넣기")
+    }
+
+    private var insertMenu: some View {
+        Menu {
+            Section("앵커") { linkMenuItems }
+            Button("웹 카드", systemImage: "globe", action: onWebCard)
+            Section("미니앱") { widgetMenuItems }
+        } label: { menuLabel("plus.rectangle.on.rectangle") }
+            .menuIndicator(.hidden)
+            .accessibilityLabel("넣기")
+    }
+
+    private var viewMenu: some View {
+        Menu {
+            Toggle(isOn: $settings.pageTurn) { Label("책처럼 넘기기", systemImage: "book.pages") }
+                .disabled(mode != .direct)
+            Toggle(isOn: $settings.twoUpLandscape) { Label("가로 화면에서 두 쪽", systemImage: "rectangle.split.2x1") }
+            Section("배율") {
+                Button("페이지에 맞추기", systemImage: "arrow.down.right.and.arrow.up.left") { bridge.zoom(nil) }
+                Toggle(isOn: $settings.zoomLocked) { Label("확대 고정", systemImage: "lock") }
+            }
+            Button("도구 막대 숨기기", systemImage: "rectangle.compress.vertical") { bridge.chromeHidden = true }
+        } label: { menuLabel(settings.twoUpLandscape ? "rectangle.split.2x1" : "rectangle.portrait", chevron: true) }
+            .menuIndicator(.hidden)
+            .accessibilityLabel("보기")
+    }
+
+    @ViewBuilder
+    private var shareButton: some View {
+        if isBadNote {
+            Menu {
+                Button("PDF로 공유", systemImage: "doc.richtext") { onShare(.pdf) }
+                Button("BadNotes 원본으로 공유", systemImage: "doc.badge.gearshape") { onShare(.badnote) }
+            } label: { menuLabel("square.and.arrow.up") }
+                .menuIndicator(.hidden)
+                .accessibilityLabel("공유")
+        } else {
+            barButton("square.and.arrow.up", label: "공유") { onShare(.pdf) }
+        }
     }
 
     private func toolButton(_ tool: InkToolState.Tool) -> some View {
@@ -157,75 +255,20 @@ struct EditorChrome: View {
         .accessibilityLabel(label)
     }
 
-    private var moreMenu: some View {
+    private func moreMenu(compact: Bool) -> some View {
         Menu {
-            Button("AI 노트 분석", systemImage: "sparkles", action: onAnalyze)
-            Menu("공유", systemImage: "square.and.arrow.up") {
-                Button("PDF로 공유") { onShare(.pdf) }
-                if isBadNote {
-                    Button("BadNotes 원본으로 공유") { onShare(.badnote) }
-                }
-            }
-            Menu("삽입", systemImage: "plus.rectangle") {
-                Section("앵커") {
-                    Button("노트 링크", systemImage: "link") { onNoteAnchor(false) }
-                    Button("노트 미리보기", systemImage: "book.pages") { onNoteAnchor(true) }
-                    Button("파일 링크", systemImage: "doc") { onFileAnchor() }
-                    Button("웹 카드", systemImage: "globe", action: onWebCard)
-                }
-                Section("미니앱") {
-                    ForEach(NoteWidget.Kind.allCases) { kind in
-                        Button(kind.title, systemImage: kind.icon) { onWidget(kind) }
-                    }
-                }
-            }
-            if !isBoard {
-                Section("페이지 보기") {
-                    Toggle(isOn: $settings.pageTurn) { Label("책처럼 넘기기", systemImage: "book.pages") }
-                        .disabled(mode != .direct)
-                    Toggle(isOn: $settings.twoUpLandscape) { Label("가로 화면에서 두 쪽", systemImage: "rectangle.split.2x1") }
-                }
-            }
-            Button("도구 막대 숨기기", systemImage: "rectangle.compress.vertical") { bridge.chromeHidden = true }
-            Button("테마", systemImage: "paintpalette", action: onTheme)
+            if compact { Button("테마", systemImage: "paintpalette", action: onTheme) }
             Button("설정", systemImage: "gearshape", action: onSettings)
             Button("로그", systemImage: "ladybug", action: onLog)
-        } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(Color.primary)
-                .frame(width: 40, height: 40)
-                .contentShape(Rectangle())
-        }
-        .menuIndicator(.hidden)
-        .accessibilityLabel("더 보기")
+        } label: { menuLabel("ellipsis.circle") }
+            .menuIndicator(.hidden)
+            .accessibilityLabel("더 보기")
     }
 
     private var divider: some View {
-        Capsule().fill(Color.primary.opacity(0.15)).frame(width: 1, height: 24).padding(.horizontal, 6)
+        Capsule().fill(Color.primary.opacity(0.15)).frame(width: 1, height: 24).padding(.horizontal, 4)
     }
 
-    // MARK: 실행 취소 묶음
-
-    private var undoPill: some View {
-        HStack(spacing: 0) {
-            Button(action: bridge.undo) {
-                Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 40).contentShape(Rectangle())
-            }
-            .disabled(!bridge.canUndo)
-            .accessibilityLabel("실행 취소")
-            Button(action: bridge.redo) {
-                Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 40).contentShape(Rectangle())
-            }
-            .disabled(!bridge.canRedo)
-            .accessibilityLabel("다시 실행")
-        }
-        .font(.system(size: 16, weight: .semibold))
-        .buttonStyle(PressScaleStyle())
-        .foregroundStyle(Color.primary)
-        .padding(.horizontal, 4)
-        .glassEffect(themes.glass, in: .capsule)
-    }
 }
 
 /// 위 막대 아래 가운데: 고른 도구의 설정 (굿노트처럼 도구마다 한 줄)

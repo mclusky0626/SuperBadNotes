@@ -10,6 +10,9 @@ struct WebCardEditor: View {
     @State private var source: WebCardSource
     @State private var mode: Mode
     @State private var language = Language.html
+    @State private var aiRequest = ""
+    @State private var aiWorking = false
+    @State private var aiError: String?
     let saving: Bool
     let save: (NoteAnchor) -> Void
 
@@ -42,6 +45,7 @@ struct WebCardEditor: View {
                         }
                     }
                 } else {
+                    aiSection
                     Section {
                         Picker("언어", selection: $language) {
                             ForEach(Language.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -71,6 +75,66 @@ struct WebCardEditor: View {
                     }
                     .disabled(anchor == nil)
                 }
+            }
+        }
+    }
+
+    // MARK: AI로 만들기
+
+    private var hasCode: Bool {
+        !(source.html + source.css + source.javascript).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var aiSection: some View {
+        Section {
+            if let unavailable = WebCardAI.unavailableMessage {
+                Label(unavailable, systemImage: "info.circle").foregroundStyle(.secondary)
+            } else {
+                TextField(hasCode ? "어떻게 고칠까요? 예: 버튼을 파란색으로, 기록 초기화 버튼 추가"
+                                  : "무엇을 만들까요? 예: 영단어 플래시카드, 25분 공부 타이머",
+                          text: $aiRequest, axis: .vertical)
+                    .lineLimit(1...4)
+                    .disabled(aiWorking)
+                Button {
+                    runAI()
+                } label: {
+                    HStack {
+                        if aiWorking { ProgressView().padding(.trailing, 4) }
+                        Label(aiWorking ? "코드 쓰는 중…" : (hasCode ? "AI로 고치기" : "AI로 만들기"), systemImage: "sparkles")
+                    }
+                }
+                .disabled(aiWorking || aiRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if let aiError {
+                    Text(aiError).font(.footnote).foregroundStyle(.red)
+                }
+            }
+        } header: {
+            Text("AI")
+        } footer: {
+            Text("기기 안의 Apple Intelligence가 HTML·CSS·JavaScript를 써요. 만든 코드는 아래에서 직접 고칠 수 있어요.")
+        }
+    }
+
+    private func runAI() {
+        let request = aiRequest.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !request.isEmpty else { return }
+        aiWorking = true
+        aiError = nil
+        let current = hasCode ? source : nil
+        Task {
+            defer { aiWorking = false }
+            do {
+                let result = try await WebCardAI.write(request, current: current)
+                guard !(result.source.html + result.source.css + result.source.javascript).isEmpty else {
+                    aiError = "코드를 만들지 못했어요. 조금 더 구체적으로 적어 보세요."
+                    return
+                }
+                source = result.source
+                if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { title = result.title }
+                aiRequest = ""
+                language = .html
+            } catch {
+                aiError = "AI가 코드를 쓰지 못했어요: \(error.localizedDescription)"
             }
         }
     }

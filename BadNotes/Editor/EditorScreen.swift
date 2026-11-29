@@ -146,6 +146,13 @@ struct EditorScreen: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.96, anchor: .bottom)))
             }
         }
+        .overlay {
+            if let point = bridge.quickPalette {
+                QuickPalette(tools: tools, at: point) { bridge.quickPalette = nil }
+                    .transition(.opacity)
+            }
+        }
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: bridge.quickPalette)
         .animation(.spring(response: 0.38, dampingFraction: 0.82), value: bridge.chromeHidden)
         .animation(.spring(response: 0.35, dampingFraction: 0.75), value: bridge.atLastPage)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: bridge.isBook)
@@ -248,7 +255,7 @@ struct EditorScreen: View {
             DirectEditor(document: note, bridge: bridge, initialPage: initialPage, tool: tools.tool,
                          fingerDrawing: settings.fingerDrawing, tapToUndo: settings.tapToUndo,
                          pageTurn: settings.pageTurn, twoUp: settings.twoUpLandscape, zoomLocked: settings.zoomLocked,
-                         insets: insets)
+                         lens: bridge.lensVisible, insets: insets)
         case .pencilKit:
             PencilKitEditor(document: note, bridge: bridge, initialPage: initialPage,
                             fingerDrawing: settings.fingerDrawing, twoUp: settings.twoUpLandscape,
@@ -378,5 +385,81 @@ struct ZoomChip: View {
         .glassEffect(themes.glass.interactive(), in: .capsule)
         .animation(.spring(response: 0.25, dampingFraction: 0.8), value: bridge.zoomPercent)
         .accessibilityLabel("배율 \(bridge.zoomPercent)%")
+    }
+}
+
+/// 펜슬 프로를 쥐면 펜슬 끝에 뜨는 빠른 팔레트: 도구 + 지금 도구의 색
+struct QuickPalette: View {
+    @Environment(ThemeStore.self) private var themes
+    @Bindable var tools: InkToolState
+    /// 창 좌표
+    let at: CGPoint
+    let dismiss: () -> Void
+    @State private var appeared = false
+
+    private let shown: [InkToolState.Tool] = [.pen, .highlighter, .eraser, .lasso]
+
+    var body: some View {
+        GeometryReader { geo in
+            let origin = geo.frame(in: .global).origin
+            let width: CGFloat = 250, height: CGFloat = 104
+            let x = min(max(width / 2 + 8, at.x - origin.x), geo.size.width - width / 2 - 8)
+            let y = min(max(height / 2 + 8, at.y - origin.y - height / 2 - 24), geo.size.height - height / 2 - 8)
+            ZStack {
+                // 바깥을 누르면 닫힘
+                Color.black.opacity(0.001)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: dismiss)
+                VStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        ForEach(shown) { tool in
+                            let selected = tools.tool == tool
+                            Button {
+                                tools.selectTool(tool)
+                                dismiss()
+                            } label: {
+                                Image(systemName: tool == .pen ? tools.penStyle.icon : (tool == .eraser ? tools.eraserMode.icon : tool.icon))
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(selected ? Color.white : Color.primary)
+                                    .frame(width: 48, height: 40)
+                                    .background {
+                                        if selected {
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(themes.accent.gradient)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(PressScaleStyle())
+                            .accessibilityLabel(tool.title)
+                        }
+                    }
+                    HStack(spacing: 10) {
+                        ForEach(0..<tools.paletteColors.count, id: \.self) { index in
+                            let selected = index == tools.paletteColorIndex && tools.tool == tools.inkTool
+                            Button {
+                                tools.selectColor(index)
+                                dismiss()
+                            } label: {
+                                Circle().fill(tools.paletteColors[index].color)
+                                    .frame(width: 26, height: 26)
+                                    .overlay { Circle().strokeBorder(Color.primary.opacity(0.15)) }
+                                    .padding(3)
+                                    .overlay { if selected { Circle().strokeBorder(themes.accent, lineWidth: 2.5) } }
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(PressScaleStyle())
+                            .accessibilityLabel("색 \(index + 1)")
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(width: width, height: height)
+                .glassEffect(themes.glass, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                .scaleEffect(appeared ? 1 : 0.6, anchor: .bottom)
+                .position(x: x, y: y)
+            }
+        }
+        .ignoresSafeArea()
+        .onAppear { withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { appeared = true } }
     }
 }

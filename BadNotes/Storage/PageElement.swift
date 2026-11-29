@@ -74,6 +74,10 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
     var gelMemo = false
     var gelPinned = true
     var gelViscosity = 0.5
+    /// 이 젤 메모지만: 다른 '합치기' 젤 메모지와 닿으면 하나로 합쳐짐
+    var gelMerge = false
+    /// 이 젤 메모지만: 다른 '부딪히기' 젤 메모지와 겹치지 않고 밀어냄 (합치기와 함께 켜지 않음)
+    var gelCollide = false
     var hidesPreviewFrame = false
     var contentOnly: Bool { hidesPreviewFrame && (anchor?.kind == .preview || anchor?.kind == .web) }
     /// 유리에 입히는 색의 진하기 (0 = 색 없음). 색은 fillColor
@@ -118,7 +122,7 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, x, y, width, height, text, fontSize, bold, textColor, alignment, fill, fillColor, imageID
-        case font, glassClear, glassTint, glassText, glassTextStrength, attachedInk, anchor, widget, gelMemo, gelPinned, gelViscosity, hidesPreviewFrame
+        case font, glassClear, glassTint, glassText, glassTextStrength, attachedInk, anchor, widget, gelMemo, gelPinned, gelViscosity, gelMerge, gelCollide, hidesPreviewFrame
     }
 
     /// 예전(1.2) 파일에는 글꼴·유리 값이 없어서 없으면 기본값
@@ -143,6 +147,8 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
         hidesPreviewFrame = try c.decodeIfPresent(Bool.self, forKey: .hidesPreviewFrame) ?? false
         gelPinned = try c.decodeIfPresent(Bool.self, forKey: .gelPinned) ?? true
         gelMemo = try c.decodeIfPresent(Bool.self, forKey: .gelMemo) ?? false
+        gelMerge = try c.decodeIfPresent(Bool.self, forKey: .gelMerge) ?? false
+        gelCollide = try c.decodeIfPresent(Bool.self, forKey: .gelCollide) ?? false
         glassClear = try c.decodeIfPresent(Bool.self, forKey: .glassClear) ?? (kind == .sticky)
         glassTint = try c.decodeIfPresent(Double.self, forKey: .glassTint) ?? (kind == .sticky ? 0.3 : 0)
         glassText = try c.decodeIfPresent(Bool.self, forKey: .glassText) ?? false
@@ -437,7 +443,8 @@ nonisolated enum ElementPayload {
         return try PropertyListDecoder().decode([String: Data].self, from: data)
     }
 
-    static func read(from page: PDFPage) -> ReadResult {
+    /// images: false면 사진 원본은 안 풂 (요소 수만 셀 때)
+    static func read(from page: PDFPage, images readImages: Bool = true) -> ReadResult {
         let current = PageGeometry(page: page)
         var result = ReadResult()
         for annotation in page.annotations {
@@ -462,7 +469,7 @@ nonisolated enum ElementPayload {
                         }
                     }
                 }
-                if let images = annotation.value(forAnnotationKey: imagesKey) as? String {
+                if readImages, let images = annotation.value(forAnnotationKey: imagesKey) as? String {
                     result.images.merge(try decodeImages(images)) { a, _ in a }
                 }
                 result.elements += elements

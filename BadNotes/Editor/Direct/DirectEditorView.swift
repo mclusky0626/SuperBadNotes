@@ -181,6 +181,9 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
                                                name: UIResponder.keyboardWillHideNotification, object: nil)
 
         addInteraction(UIPencilInteraction(delegate: self))
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handlePencilHover(_:)))
+        hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        addGestureRecognizer(hover)
         let menu = UIEditMenuInteraction(delegate: self)
         addInteraction(menu)
         editMenu = menu
@@ -745,6 +748,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        if lens != nil { refreshLens() }
         defer { elements.layoutWebCard() }
         defer { updateBoardMap() }
         reportZoom()
@@ -765,6 +769,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if lens != nil { refreshLens() }
         defer { elements.layoutWebCard() }
         defer { updateBoardMap() }
         updateCurrentPage()
@@ -1277,6 +1282,104 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         }
     }
 
+    // MARK: 유리 돋보기
+
+    private var lens: GlassLensView?
+    private var lensTask: Task<Void, Never>?
+    private var lensPending = false
+    private var lensTimer: Timer?
+
+    func setLens(_ on: Bool) {
+        if on, lens == nil {
+            let view = GlassLensView()
+            view.center = CGPoint(x: bounds.midX, y: bounds.midY)
+            view.onMove = { [weak self] in self?.refreshLens() }
+            view.onClose = { [weak self] in self?.bridge.lensVisible = false }
+            view.alpha = 0
+            view.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
+            addSubview(view)
+            lens = view
+            UIView.animate(withDuration: 0.4, delay: 0, usingSpringWithDamping: 0.65, initialSpringVelocity: 0) {
+                view.alpha = 1
+                view.transform = .identity
+            }
+            // 필기가 바뀌어도 따라가게 가끔 다시 그림
+            let timer = Timer(timeInterval: 0.35, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshLens() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            lensTimer = timer
+            refreshLens()
+        } else if !on, let view = lens {
+            lens = nil
+            lensTimer?.invalidate()
+            lensTimer = nil
+            lensTask?.cancel()
+            UIView.animate(withDuration: 0.2, animations: {
+                view.alpha = 0
+                view.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+            }, completion: { _ in view.removeFromSuperview() })
+        }
+    }
+
+    /// 렌즈 아래 페이지 부분을 확대해서 그림. 그리는 중이면 끝난 뒤 한 번 더
+    func refreshLens() {
+        guard let lens else { return }
+        bringSubviewToFront(lens)
+        if lensTask != nil { lensPending = true; return }
+        let viewport = lens.viewport
+        let middle = convert(CGPoint(x: viewport.midX, y: viewport.midY), to: contentView)
+        guard let pageView = pageView(at: middle) else { lens.show(nil); return }
+        let pageRect = convert(viewport, to: pageView)
+        let size = CGSize(width: pageRect.width / lens.magnification, height: pageRect.height / lens.magnification)
+        let center = CGPoint(x: pageRect.midX, y: pageRect.midY)
+        let rect = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
+        let scene = pageView.glassScene
+        lensTask = Task { [weak self] in
+            let image = await scene.capture(rect, owner: nil, glyph: false)
+            guard let self, !Task.isCancelled else { return }
+            self.lens?.show(image)
+            self.lensTask = nil
+            if self.lensPending {
+                self.lensPending = false
+                self.refreshLens()
+            }
+        }
+    }
+
+    // MARK: 펜슬 프로: 쥐기(스퀴즈) · 띄우기(호버)
+
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        guard squeeze.phase == .ended else { return }
+        switch UIPencilInteraction.preferredSqueezeAction {
+        case .switchEraser: tools.toggleEraser()
+        case .switchPrevious: tools.switchToPrevious()
+        case .ignore, .runSystemShortcut: break
+        default:
+            // 팔레트 보기: 펜슬이 떠 있는 자리에, 없으면 화면 가운데
+            let local = squeeze.hoverPose?.location ?? CGPoint(x: bounds.midX, y: bounds.midY)
+            let point = convert(local, to: nil)
+            bridge.quickPalette = bridge.quickPalette == nil ? point : nil
+        }
+    }
+
+    private var hoveredGel: (page: Int, id: UUID)?
+
+    @objc private func handlePencilHover(_ gesture: UIHoverGestureRecognizer) {
+        func clear() {
+            if let hoveredGel { elementPageView(hoveredGel.page)?.elementView(hoveredGel.id)?.endGelHover() }
+            hoveredGel = nil
+        }
+        guard gesture.state == .began || gesture.state == .changed else { clear(); return }
+        let point = gesture.location(in: contentView)
+        guard let pageView = pageView(at: point) else { clear(); return }
+        let pagePoint = contentView.convert(point, to: pageView)
+        guard let memo = elements.memo(at: pagePoint, page: pageView.index), memo.isGelMemo else { clear(); return }
+        if let hoveredGel, hoveredGel != (pageView.index, memo.id) { clear() }
+        hoveredGel = (pageView.index, memo.id)
+        pageView.elementView(memo.id)?.hoverGel(at: pagePoint, z: gesture.zOffset)
+    }
+
     // MARK: UIGestureRecognizerDelegate
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -1672,6 +1775,7 @@ struct DirectEditor: UIViewRepresentable {
     let pageTurn: Bool
     let twoUp: Bool
     let zoomLocked: Bool
+    var lens = false
     let insets: EdgeInsets
 
     func makeUIView(context: Context) -> DirectEditorView {
@@ -1686,6 +1790,7 @@ struct DirectEditor: UIViewRepresentable {
         view.setTapToUndo(tapToUndo)
         view.setPageView(book: pageTurn, twoUp: twoUp)
         view.setZoomLocked(zoomLocked)
+        view.setLens(lens)
         view.chromeInsets = UIEdgeInsets(top: insets.top, left: insets.leading,
                                          bottom: insets.bottom, right: insets.trailing)
     }

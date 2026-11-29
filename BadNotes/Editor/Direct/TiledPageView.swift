@@ -173,6 +173,8 @@ final class PageView: UIView {
     private(set) var elementViews: [UUID: ElementView] = [:]
     let selectionFrame = SelectionFrameView()
     private let glassPlacement: GlassPlacement
+    /// 이 페이지 내용을 그려 주는 곳 (유리 돋보기도 씀)
+    var glassScene: GlassScene { glassPlacement.scene }
     private var glassView: GlassShapeHost?
     private var glassMarks: [StrokeKey: GlassMark] = [:]
     private var glassKeys: [StrokeKey] = []
