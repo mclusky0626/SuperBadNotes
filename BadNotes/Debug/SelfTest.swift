@@ -469,6 +469,19 @@ nonisolated enum SelfTest {
             r.check("손글씨 → 텍스트: 쓴 글자를 읽음", text.contains("ELLO") && text.contains("안녕") && (read?.lineHeight ?? 0) > 20,
                     "\(read?.text ?? "nil") / \(read?.lineHeight ?? 0)")
         }
+        do {
+            let a = URL(fileURLWithPath: "/n/a.pdf"), b = URL(fileURLWithPath: "/n/b.pdf"), c = URL(fileURLWithPath: "/n/c.pdf")
+            var tabs = OpenTabs.adding(a, to: [], after: nil)
+            tabs = OpenTabs.adding(b, to: tabs, after: a)
+            tabs = OpenTabs.adding(c, to: tabs, after: a)
+            let again = OpenTabs.adding(b, to: tabs, after: c)
+            r.check("문서 탭: 지금 탭 바로 뒤에 열리고, 이미 있으면 그대로",
+                    tabs == [a, c, b] && again == tabs && OpenTabs.neighbor(of: c, in: tabs) == b
+                    && OpenTabs.neighbor(of: b, in: tabs) == c && OpenTabs.neighbor(of: a, in: [a]) == nil, "\(tabs)")
+            let many = (0..<14).map { URL(fileURLWithPath: "/n/\($0).pdf") }
+            let capped = many.reduce([URL]()) { OpenTabs.adding($1, to: $0, after: $0.last) }
+            r.check("문서 탭: 너무 많으면 오래된 탭부터 닫힘", capped.count == OpenTabs.limit && capped.last == many.last)
+        }
         let resting = GelMemoSurface.sag(gravity: CGPoint(x: 0, y: 1), acceleration: .zero, pinned: false)
         let falling = GelMemoSurface.sag(gravity: CGPoint(x: 0, y: 1), acceleration: CGPoint(x: 0, y: 980), pinned: true)
         let speeding = GelMemoSurface.sag(gravity: CGPoint(x: 0, y: 1), acceleration: CGPoint(x: 600, y: 0), pinned: false)

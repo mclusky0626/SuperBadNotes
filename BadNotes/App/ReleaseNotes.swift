@@ -12,6 +12,10 @@ struct AppRelease: Identifiable {
     var id: String { version }
 
     static let history = [
+        AppRelease(version: "1.6.6", changes: [
+            Change(icon: "rectangle.stack", title: "문서 탭",
+                   detail: "연 노트들이 위에 탭으로 늘어서요. 탭을 누르면 서재로 나가지 않고 바로 그 노트로 가고, ×로 탭을 닫아요. 앱을 다시 켜도 탭이 남아 있어요.")
+        ]),
         AppRelease(version: "1.6.5", changes: [
             Change(icon: "triangle", title: "도형 자동 보정",
                    detail: "펜으로 원·네모·세모·선을 그리고 끝에서 펜을 잠깐 멈추면 반듯한 도형으로 바뀌어요. 펜 설정의 세모 버튼으로 켜고 꺼요."),

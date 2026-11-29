@@ -18,6 +18,7 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var showLog = false
     @State private var newRelease: AppRelease?
+    @State private var tabs: [URL] = OpenTabs.load()
     var log = AppLog.shared
 
     var body: some View {
@@ -28,7 +29,10 @@ struct ContentView: View {
                              onOpenAnchor: { url in Task { await openNote(url, followingAnchor: true) } },
                              onTheme: { showTheme = true },
                              onSettings: { showSettings = true },
-                             onLog: { showLog = true })
+                             onLog: { showLog = true },
+                             tabs: tabs.filter { FileManager.default.fileExists(atPath: $0.path) },
+                             onSelectTab: { url in Task { await openNote(url) } },
+                             onCloseTab: { url in Task { await closeTab(url) } })
                     .id(ObjectIdentifier(note))
                     // 노트를 펼치면 살짝 커지며 나타나고, 닫으면 서재가 뒤에서 다가옴
                     .transition(.asymmetric(insertion: .scale(scale: 0.94).combined(with: .opacity),
@@ -127,12 +131,32 @@ struct ContentView: View {
             let opened = try await NoteDocument.open(url)
             if followingAnchor, let old { anchorHistory.append(old.url) }
             note = opened
-            if remember { LastOpened.remember(url) }
+            if remember {
+                LastOpened.remember(url)
+                tabs = OpenTabs.adding(url, to: tabs.filter { FileManager.default.fileExists(atPath: $0.path) }, after: old?.url)
+                OpenTabs.save(tabs)
+            }
             return true
         } catch {
             log.error("열기 실패: \(url.lastPathComponent) — \(error.localizedDescription)")
             return false
         }
+    }
+
+    /// 탭 닫기. 지금 보던 노트면 옆 탭으로, 남은 탭이 없으면 서재로
+    func closeTab(_ url: URL) async {
+        let key = url.standardizedFileURL
+        if note?.url.standardizedFileURL == key {
+            if let next = OpenTabs.neighbor(of: url, in: tabs) {
+                guard await openNote(next) else { return }
+            } else {
+                anchorHistory.removeAll()
+                await closeNote()
+                guard note == nil else { return }
+            }
+        }
+        tabs.removeAll { $0.standardizedFileURL == key }
+        OpenTabs.save(tabs)
     }
 
     /// 서재로 돌아감. 남은 필기를 다 저장한 뒤 표지 썸네일이 새로 그려지게 목록을 다시 읽음

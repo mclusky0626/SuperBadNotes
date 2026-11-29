@@ -22,6 +22,9 @@ struct EditorScreen: View {
     let onTheme: () -> Void
     let onSettings: () -> Void
     let onLog: () -> Void
+    var tabs: [URL] = []
+    var onSelectTab: (URL) -> Void = { _ in }
+    var onCloseTab: (URL) -> Void = { _ in }
 
     @State private var settings = AppSettings.shared
     @State private var tools = InkToolState.shared
@@ -96,6 +99,16 @@ struct EditorScreen: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel("도구 막대 보기")
             } else {
+                VStack(spacing: 4) {
+                if tabs.count >= 2 {
+                    DocumentTabStrip(tabs: tabs, current: note.url, onSelect: { url in
+                        bridge.finishEditing()
+                        onSelectTab(url)
+                    }, onClose: { url in
+                        bridge.finishEditing()
+                        onCloseTab(url)
+                    })
+                }
                 EditorChrome(tools: tools, bridge: bridge, mode: settings.editMode, isBoard: note.isBoard, isBadNote: NoteFormat.of(note.url) == .badnote,
                              unreadErrors: log.unreadErrors,
                              onClose: onClose, onAddPage: addPage, onShare: share,
@@ -107,6 +120,7 @@ struct EditorScreen: View {
                              onPickPhoto: { bridge.cancelImagePlacement(); showPhotos = true },
                              onPickFile: { bridge.cancelImagePlacement(); presentImporter(.image) },
                              onTheme: onTheme, onSettings: onSettings, onLog: onLog)
+                }
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { topBarHeight = $0 }
                     .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.96, anchor: .top)))
             }
