@@ -35,6 +35,13 @@ private struct PathShape: Shape {
     func path(in rect: CGRect) -> Path { Path(outline) }
 }
 
+struct LiquidMemoOptics {
+    var size: CGSize = .zero
+    var bulk: CGPoint = .zero
+    var wake: CGPoint = .zero
+    var impulse: CGPoint = .zero
+}
+
 struct GlassMarks: View {
     let marks: [GlassMark]
     let frame: CGRect
@@ -42,6 +49,7 @@ struct GlassMarks: View {
     var placement: GlassPlacement? = nil
     var surface: GlassSurface = .pen
     var previewBackdrop: UIImage? = nil
+    var liquid: LiquidMemoOptics? = nil
     @State private var backdrop: UIImage?
 
     private struct Capture: Equatable {
@@ -54,7 +62,8 @@ struct GlassMarks: View {
     var body: some View {
         let tuning = GlassPreferences.shared[surface]
         let origin = placement?.owner == nil ? CGPoint.zero : placement?.rect.origin ?? .zero
-        let region = placement.map { $0.owner == nil ? $0.scene.bounds : $0.rect.insetBy(dx: -32, dy: -32) } ?? frame
+        let margin: CGFloat = liquid == nil ? 32 : 145
+        let region = placement.map { $0.owner == nil ? $0.scene.bounds : $0.rect.insetBy(dx: -margin, dy: -margin) } ?? frame
         let capture = Capture(rect: region, content: placement?.scene.contentRevision ?? 0,
                               ink: surface == .pen ? placement?.scene.inkRevision ?? 0 : 0,
                               enabled: tuning.dispersion > 0 || tuning.bend > 0)
@@ -69,14 +78,28 @@ struct GlassMarks: View {
                         Color.clear.glassEffect(material, in: shape)
                         if let backdrop = previewBackdrop ?? backdrop, capture.enabled {
                             let radius: CGFloat = surface == .panel ? 11 : min(6, max(1.5, mark.frame.height / 8))
-                            shape.fill(.white).layerEffect(ShaderLibrary.glassRim(
-                                .image(Image(uiImage: backdrop)),
-                                .float4(Float(mark.frame.minX + origin.x - region.minX),
-                                        Float(mark.frame.minY + origin.y - region.minY),
-                                        Float(region.width), Float(region.height)),
-                                .float2(Float(mark.frame.width), Float(mark.frame.height)),
-                                .float(Float(tuning.dispersion)), .float(Float(tuning.bend)), .float(Float(radius))
-                            ), maxSampleOffset: CGSize(width: radius, height: radius))
+                            if let liquid {
+                                shape.fill(.white).layerEffect(ShaderLibrary.memoLiquid(
+                                    .image(Image(uiImage: backdrop)),
+                                    .float4(Float(origin.x - region.minX), Float(origin.y - region.minY),
+                                            Float(region.width), Float(region.height)),
+                                    .float4(Float(mark.frame.minX), Float(mark.frame.minY),
+                                            Float(liquid.size.width), Float(liquid.size.height)),
+                                    .float2(Float(liquid.bulk.x), Float(liquid.bulk.y)),
+                                    .float4(Float(liquid.wake.x), Float(liquid.wake.y),
+                                            Float(liquid.impulse.x), Float(liquid.impulse.y)),
+                                    .float(Float(tuning.bend)), .float(Float(tuning.dispersion))
+                                ), maxSampleOffset: .zero)
+                            } else {
+                                shape.fill(.white).layerEffect(ShaderLibrary.glassRim(
+                                    .image(Image(uiImage: backdrop)),
+                                    .float4(Float(mark.frame.minX + origin.x - region.minX),
+                                            Float(mark.frame.minY + origin.y - region.minY),
+                                            Float(region.width), Float(region.height)),
+                                    .float2(Float(mark.frame.width), Float(mark.frame.height)),
+                                    .float(Float(tuning.dispersion)), .float(Float(tuning.bend)), .float(Float(radius))
+                                ), maxSampleOffset: CGSize(width: radius, height: radius))
+                            }
                         }
                         if surface == .glyph {
                             shape.fill(mark.tint.opacity(0.12 + 0.18 * mark.strength))
@@ -89,7 +112,9 @@ struct GlassMarks: View {
             }
         }
         .overlay {
-            GlassTiltReflection(shape: PathShape(outline: highlightOutline), surface: surface)
+            if liquid == nil {
+                GlassTiltReflection(shape: PathShape(outline: highlightOutline), surface: surface)
+            }
         }
         .task(id: capture) {
             guard let placement, capture.enabled else { backdrop = nil; return }

@@ -32,3 +32,42 @@ static float coverageAt(SwiftUI::Layer mask, float2 p, float2 size) {
     half alpha = coverage * half(edge * min(1.0f, 2 * max(bend, dispersion)) * 0.87);
     return half4(rgb * alpha, alpha);
 }
+
+// The native glass remains underneath. Re-sample the page only where a moving
+// meniscus or the pressure wave left by a finger bends the underlying lines.
+[[ stitchable ]] half4 memoLiquid(float2 p, SwiftUI::Layer mask, texture2d<half> paper,
+                                  float4 page, float4 memo, float2 bulk, float4 wake,
+                                  float bend, float dispersion) {
+    half coverage = mask.sample(p).a;
+    if (coverage == 0) return half4(0);
+    float2 local = p + memo.xy;
+    float2 size = max(memo.zw, float2(1));
+    float2 n = (2 * local / size) - 1;
+    float2 side = smoothstep(float2(0.18), float2(1.08), abs(n));
+    float2 load = bulk * sign(n);
+    // On the downhill side a wide curved lens builds up. Opposite it the film thins.
+    float2 lens = sign(n) * side * max(float2(0), load);
+    // Curved ends of a pool bend even lines parallel to the direction of flow.
+    lens += 0.7 * n * abs(lens.yx);
+    float radius = clamp(min(size.x, size.y) * 0.20, 16.0f, 58.0f);
+    float2 q = (local - wake.xy) / radius;
+    float envelope = exp(-dot(q,q) * 1.35);
+    // Slope of a dipole height field: positive ahead of the finger, negative behind.
+    float2 ripple = envelope * (wake.zw - 2.7 * q * dot(q, wake.zw));
+    float2 slope = lens + ripple;
+    float magnitude = min(length(slope), 1.4f);
+    if (magnitude < 0.008) return half4(0);
+    float2 uv = (page.xy + local) / page.zw;
+    float2 ray = slope * min(radius, 32.0f) / page.zw;
+    constexpr sampler samplePage(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 green = uv + ray * bend * 1.5;
+    float2 spread = ray * dispersion * 0.14;
+    half3 rgb = half3(paper.sample(samplePage, green + spread).r,
+                      paper.sample(samplePage, green).g,
+                      paper.sample(samplePage, green - spread).b);
+    float facing = dot(slope, float2(-0.6,-0.8));
+    rgb *= half(1 - 0.19 * saturate(-facing));
+    rgb += half(0.22 * saturate(facing));
+    half alpha = coverage * half(min(0.75f, magnitude * max(bend, dispersion) * 1.6));
+    return half4(rgb * alpha, alpha);
+}

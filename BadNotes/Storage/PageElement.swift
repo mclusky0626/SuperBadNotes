@@ -71,6 +71,7 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
     var font = "system"
     /// 유리: 맑게(뒤가 더 비침) / 뿌옇게
     var glassClear = false
+    var gelMemo = false
     /// 유리에 입히는 색의 진하기 (0 = 색 없음). 색은 fillColor
     var glassTint: Double = 0
     /// 글자 자체를 Liquid Glass로 (색 = textColor) + 진하기 0~1
@@ -113,7 +114,7 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, x, y, width, height, text, fontSize, bold, textColor, alignment, fill, fillColor, imageID
-        case font, glassClear, glassTint, glassText, glassTextStrength, attachedInk, anchor, widget
+        case font, glassClear, glassTint, glassText, glassTextStrength, attachedInk, anchor, widget, gelMemo
     }
 
     /// 예전(1.2) 파일에는 글꼴·유리 값이 없어서 없으면 기본값
@@ -134,6 +135,7 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
         fillColor = try c.decodeIfPresent(RGBAColor.self, forKey: .fillColor) ?? RGBAColor(hex: 0xFFE07A)
         imageID = try c.decodeIfPresent(String.self, forKey: .imageID)
         font = try c.decodeIfPresent(String.self, forKey: .font) ?? "system"
+        gelMemo = try c.decodeIfPresent(Bool.self, forKey: .gelMemo) ?? false
         glassClear = try c.decodeIfPresent(Bool.self, forKey: .glassClear) ?? (kind == .sticky)
         glassTint = try c.decodeIfPresent(Double.self, forKey: .glassTint) ?? (kind == .sticky ? 0.3 : 0)
         glassText = try c.decodeIfPresent(Bool.self, forKey: .glassText) ?? false
@@ -154,9 +156,17 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
     }
 
     var hasText: Bool { kind == .text || kind == .sticky }
+    var isGelMemo: Bool { kind == .sticky && gelMemo && usesGlass }
     var isCard: Bool { kind == .anchor || kind == .widget }
-    /// 메모지는 '색 바탕'이면 종이 메모지, 아니면 유리 메모지 (예전 메모지는 바탕 값이 없어서 유리)
-    var usesGlass: Bool { kind == .sticky ? fill != .color : (kind == .text && fill == .glass) }
+    var acceptsPencilTap: Bool { kind == .image || isCard }
+    /// 재질 값이 없는 예전 메모지와 카드는 유리를 기본으로 표시한다.
+    var usesGlass: Bool {
+        switch kind {
+        case .sticky, .anchor, .widget: fill != .color
+        case .text: fill == .glass
+        case .image: false
+        }
+    }
 
     /// 글자 둘레 여백
     var padding: CGSize {
@@ -172,7 +182,7 @@ nonisolated struct PageElement: Codable, Hashable, Identifiable, Sendable {
         case .sticky: 22
         case .text: fill == .glass ? 18 : 10
         case .image: 4
-        case .anchor, .widget: 15
+        case .anchor, .widget: 20
         }
     }
 
@@ -225,7 +235,7 @@ nonisolated enum ElementRenderer {
     static func drawBackground(_ e: PageElement, in context: CGContext, rect: CGRect, live: Bool) {
         let path = UIBezierPath(roundedRect: rect, cornerRadius: min(e.cornerRadius, rect.width / 2, rect.height / 2)).cgPath
         switch (e.kind, e.fill) {
-        case (.anchor, _), (.widget, _):
+        case (.anchor, .color), (.widget, .color):
             context.saveGState()
             context.addPath(path)
             context.setFillColor(UIColor(white: 0.98, alpha: 1).cgColor)
@@ -239,7 +249,7 @@ nonisolated enum ElementRenderer {
             context.addPath(path)
             context.setFillColor(e.fillColor.uiColor.withAlphaComponent(e.fillColor.a < 0.01 ? 1 : e.fillColor.a).cgColor)
             context.fillPath()
-        case (.sticky, _), (.text, .glass):
+        case (.sticky, _), (.text, .glass), (.anchor, _), (.widget, _):
             guard !live else { return }
             // 다른 앱용 유리 흉내: 반투명 판(맑으면 더 투명) + 색 + 밝은 테두리
             let base = UIColor(red: 1, green: 1, blue: 1, alpha: e.glassClear ? 0.25 : 0.55).cgColor

@@ -5,9 +5,10 @@ nonisolated struct NoteAnchor: Codable, Hashable, Sendable {
     let path: String
     let bookmark: Data?
     let kind: Kind
+    var webSource: WebCardSource? = nil
 
     enum Kind: String, Codable, Sendable {
-        case note, preview, file
+        case note, preview, file, web
     }
 
     static func note(_ url: URL, embedded: Bool) -> Self {
@@ -40,7 +41,18 @@ nonisolated struct NoteAnchor: Codable, Hashable, Sendable {
                     bookmark: nil, kind: .file)
     }
 
+    static func website(title: String, url: URL) -> Self {
+        Self(title: title, path: url.absoluteString, bookmark: nil, kind: .web)
+    }
+
+    static func webpage(title: String, source: WebCardSource) -> Self {
+        Self(title: title, path: "", bookmark: nil, kind: .web, webSource: source)
+    }
+
+    var webURL: URL? { kind == .web && webSource == nil ? WebCardSource.url(path) : nil }
+
     func resolve() -> URL? {
+        guard kind != .web else { return nil }
         let root = kind == .file ? Self.files : AppPaths.documents
         if kind != .file, let bookmark {
             var stale = false
@@ -57,6 +69,50 @@ nonisolated struct NoteAnchor: Codable, Hashable, Sendable {
     private static func exists(_ url: URL, inside root: URL) -> Bool {
         url.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(root.resolvingSymlinksInPath().standardizedFileURL.path + "/")
             && (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+    }
+}
+
+nonisolated struct WebCardSource: Codable, Hashable, Sendable {
+    var html = ""
+    var css = ""
+    var javascript = ""
+
+    static func url(_ input: String) -> URL? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
+        let withScheme = value.contains("://") ? value : "https://" + value
+        guard let url = URL(string: withScheme), allows(url), url.user == nil, url.password == nil else { return nil }
+        return url
+    }
+
+    static func allows(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host?.isEmpty == false
+    }
+
+    var document: String {
+        // Base64 keeps edited CSS and JS intact even when they contain HTML closing tags.
+        let css = Data(css.utf8).base64EncodedString()
+        let js = Data(javascript.utf8).base64EncodedString()
+        return html + """
+
+        <script>
+        (() => {
+          const decode = (source) => new TextDecoder().decode(Uint8Array.from(atob(source), c => c.charCodeAt(0)));
+          if (document.head && !document.querySelector('meta[name="viewport"]')) {
+            const viewport = document.createElement('meta');
+            viewport.name = 'viewport';
+            viewport.content = 'width=device-width, initial-scale=1';
+            document.head.append(viewport);
+          }
+          const style = document.createElement('style');
+          style.textContent = decode('\(css)');
+          (document.head || document.documentElement).append(style);
+          const script = document.createElement('script');
+          script.textContent = decode('\(js)');
+          (document.body || document.documentElement).append(script);
+        })();
+        </script>
+        """
     }
 }
 

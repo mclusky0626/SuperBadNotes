@@ -78,6 +78,7 @@ final class MotionParallax {
 
     private(set) var offset: CGSize = .zero
     private(set) var glassOffset: CGSize = .zero
+    private(set) var glassGravity: CGPoint = .zero
 
     @ObservationIgnored private let manager = CMMotionManager()
     @ObservationIgnored private var users = 0
@@ -100,6 +101,7 @@ final class MotionParallax {
         manager.stopDeviceMotionUpdates()
         offset = .zero
         glassOffset = .zero
+        glassGravity = .zero
     }
 
     /// 켰을 때 자세를 기준으로 얼마나 기울었는지
@@ -112,6 +114,13 @@ final class MotionParallax {
                         height: max(-limit, min(limit, CGFloat(attitude.pitch) * 40)))
         let orientation = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive }?.effectiveGeometry.interfaceOrientation
+        let gravity = CGPoint(x: motion.gravity.x, y: -motion.gravity.y)
+        switch orientation {
+        case .landscapeLeft: glassGravity = CGPoint(x: -gravity.y, y: gravity.x)
+        case .landscapeRight: glassGravity = CGPoint(x: gravity.y, y: -gravity.x)
+        case .portraitUpsideDown: glassGravity = CGPoint(x: -gravity.x, y: -gravity.y)
+        default: glassGravity = gravity
+        }
         switch orientation {
         case .landscapeLeft: glassOffset = CGSize(width: -offset.height, height: offset.width)
         case .landscapeRight: glassOffset = CGSize(width: offset.height, height: -offset.width)

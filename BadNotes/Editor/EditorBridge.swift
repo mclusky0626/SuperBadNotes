@@ -19,6 +19,13 @@ final class EditorBridge {
     var isEditingElement = false
     var anchorRequest: AnchorRequest?
     var widgetRequest: WidgetRequest?
+    var webRequest: WebRequest?
+
+    struct WebRequest: Identifiable {
+        let id: UUID
+        let page: Int
+        let anchor: NoteAnchor
+    }
 
     struct AnchorRequest {
         let id = UUID()
@@ -55,6 +62,7 @@ final class EditorBridge {
     @ObservationIgnored var pageAddedAction: ((Int) -> Void)?
     /// 텍스트 상자·메모지·사진 넣기
     @ObservationIgnored var insertAction: ((Insert) -> Void)?
+    @ObservationIgnored var updateWebAction: ((WebRequest, NoteAnchor) -> Void)?
     @ObservationIgnored var updateWidgetAction: ((WidgetRequest, NoteWidget) -> Void)?
     @ObservationIgnored var finishEditingAction: (() -> Void)?
     @ObservationIgnored var cancelImagePlacementAction: (() -> Void)?
@@ -102,6 +110,7 @@ final class EditorBridge {
         insertAction = nil
         finishEditingAction = nil
         updateWidgetAction = nil
+        updateWebAction = nil
         cancelImagePlacementAction = nil
         turnAction = nil
         restyleAction = nil

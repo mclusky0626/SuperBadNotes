@@ -12,6 +12,16 @@ struct AppRelease: Identifiable {
     var id: String { version }
 
     static let history = [
+        AppRelease(version: "1.6.1", changes: [
+            Change(icon: "drop.fill", title: "흐르는 Liquid Glass 메모지",
+                   detail: "메모지 메뉴에서 ‘흐르는 Liquid Glass’를 켜 보세요. iPad를 기울이면 유리가 낮은 쪽으로 쏠리고, 손가락으로 쓸면 물결이 생겨요."),
+            Change(icon: "globe", title: "노트 안에서 쓰는 웹 카드",
+                   detail: "웹 주소를 넣거나 HTML·CSS·JavaScript를 직접 작성해요. 카드를 열면 노트 안에서 웹페이지를 조작할 수 있어요."),
+            Change(icon: "applepencil", title: "Apple Pencil로 사진과 카드 조작",
+                   detail: "펜슬로 사진을 톡 눌러 선택하고 모서리를 끌어 크기를 바꿔요. 카운터 버튼도 펜슬로 누를 수 있어요."),
+            Change(icon: "square.on.square", title: "카드 바탕 재질",
+                   detail: "미니앱과 노트 미리보기에도 Liquid Glass를 적용했어요. 카드 메뉴에서 종이 바탕을 고를 수 있어요.")
+        ]),
         AppRelease(version: "1.6", changes: [
             Change(icon: "sparkles", title: "AI 노트 분석",
                    detail: "노트 전체를 요약하고, 손글씨나 이미지 속 글자를 검색하고, 근거 페이지와 함께 답변을 볼 수 있어요."),

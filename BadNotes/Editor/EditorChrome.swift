@@ -23,6 +23,7 @@ struct EditorChrome: View {
     let onAnalyze: () -> Void
     let onNoteAnchor: (Bool) -> Void
     let onFileAnchor: () -> Void
+    let onWebCard: () -> Void
     let onWidget: (NoteWidget.Kind) -> Void
     let onPickPhoto: () -> Void
     let onPickFile: () -> Void
@@ -170,6 +171,7 @@ struct EditorChrome: View {
                     Button("노트 링크", systemImage: "link") { onNoteAnchor(false) }
                     Button("노트 미리보기", systemImage: "book.pages") { onNoteAnchor(true) }
                     Button("파일 링크", systemImage: "doc") { onFileAnchor() }
+                    Button("웹 카드", systemImage: "globe", action: onWebCard)
                 }
                 Section("미니앱") {
                     ForEach(NoteWidget.Kind.allCases) { kind in

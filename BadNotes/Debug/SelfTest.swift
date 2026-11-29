@@ -48,6 +48,7 @@ nonisolated enum SelfTest {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             try noteAnalysisTests(root: root, results)
             try await noteCardTests(root: root, results)
+            try await webCardTests(root: root, results)
             try engineTests(root: root, results)
             try migrationTests(root: root, results)
             journalTests(root: root, results)
@@ -180,19 +181,174 @@ nonisolated enum SelfTest {
             let hit = CGPoint(x: saved.x + 20, y: saved.y + NoteCardView.header + 12)
             _ = elements.activateCard(saved, point: hit, page: 0)
         }
+        let counterFrame = CGRect(x: 274, y: 310, width: 145, height: 95)
+        var counter = PageElement(kind: .widget, x: counterFrame.minX, y: counterFrame.minY,
+                                  width: counterFrame.width, height: counterFrame.height)
+        counter.widget = NoteWidget(kind: .counter, title: "횟수")
+        var photo = PageElement(kind: .image, x: 260, y: 450, width: 140, height: 80)
+        document.updateElements(document.elements(for: 0) + [photo, counter], page: 0)
+        guard let pageView = editor.elementPageView(0) else {
+            throw TestError(description: "카드와 사진이 놓인 페이지")
+        }
+        elements.refresh(pageView)
+        let plus = CGPoint(x: counterFrame.maxX - 22, y: counterFrame.maxY - 23)
+        let imageCenter = CGPoint(x: photo.frame.midX, y: photo.frame.midY)
+        r.check("펜슬 입력: 카운터 버튼과 선택 전 사진을 탭 대상으로 인식",
+                elements.pencilTapTarget(at: plus, page: 0)
+                    && elements.pencilTapTarget(at: imageCenter, page: 0)
+                    && !elements.canDrag(at: imageCenter, page: 0, withPencil: true, allowTextBody: false))
+        _ = elements.activateCard(counter, point: plus, page: 0)
+        r.check("카운터: 버튼 위치의 탭으로 숫자를 한 번 증가",
+                document.elements(for: 0).first(where: { $0.id == counter.id })?.widget?.count == 1)
+
+        let original = photo.frame.size
+        elements.select(photo.id, page: 0, showMenu: false)
+        let handle = CGPoint(x: photo.frame.maxX, y: photo.frame.maxY)
+        let canResize = elements.canDrag(at: handle, page: 0, withPencil: true, allowTextBody: false)
+        if elements.beginDrag(at: handle, page: 0) {
+            elements.moveDrag(to: CGPoint(x: handle.x, y: handle.y + 60))
+            elements.endDrag(cancelled: false)
+        }
+        photo = document.elements(for: 0).first(where: { $0.id == photo.id }) ?? photo
+        r.check("사진: 펜슬 손잡이를 수직으로 끌어도 비율을 유지하며 확대",
+                canResize && photo.width > original.width && photo.height > original.height
+                    && abs(photo.width / photo.height - original.width / original.height) < 0.01)
+
+        let cardView = pageView.elementView(counter.id)
+        let startsGlassy = cardView?.subviews.contains(where: { $0 is GlassShapeHost }) == true
+        let previewGlassy = pageView.elementView(linked.id)?.subviews.contains(where: { $0 is GlassShapeHost }) == true
+        var updated = document.elements(for: 0)
+        if let index = updated.firstIndex(where: { $0.id == counter.id }) {
+            updated[index].fill = .color
+            document.updateElements(updated, page: 0)
+            elements.refresh(pageView)
+        }
+        r.check("카드 재질: 기존 카드와 미리보기에 유리를 표시하고 종이를 고르면 제거",
+                startsGlassy && previewGlassy
+                    && cardView?.subviews.contains(where: { $0 is GlassShapeHost }) == false)
+        var gel = PageElement(kind: .sticky, x: 35, y: 390, width: 140, height: 125)
+        gel.gelMemo = true
+        document.updateElements(document.elements(for: 0) + [gel], page: 0)
+        elements.refresh(pageView)
+        elements.select(gel.id, page: 0, showMenu: false)
+        let corner = CGPoint(x: gel.frame.maxX, y: gel.frame.maxY)
+        if elements.beginDrag(at: corner, page: 0) {
+            elements.moveDrag(to: CGPoint(x: corner.x + 66, y: corner.y + 80))
+            elements.endDrag(cancelled: false)
+        }
+        let base = GelMemoGeometry.outline(gel.frame, pull: .zero).boundingBoxOfPath
+        let extended = GelMemoGeometry.outline(gel.frame, pull: CGPoint(x: 65, y: 75)).boundingBoxOfPath
+        r.check("젤 메모지: 모서리를 당기면 외곽만 늘어나고 문서의 크기는 유지",
+                pageView.elementView(gel.id)?.subviews.contains(where: { $0 is GelMemoSurface }) == true
+                    && extended.maxY > base.maxY + 60
+                    && document.elements(for: 0).first(where: { $0.id == gel.id })?.frame == gel.frame)
+        let middle = CGPoint(x: gel.frame.midX, y: gel.frame.midY)
+        let fingerCanStir = elements.canDrag(at: middle, page: 0, withPencil: false, allowTextBody: false)
+        let pencilCanWrite = !elements.canDrag(at: middle, page: 0, withPencil: true, allowTextBody: false)
+        let beganStir = elements.beginDrag(at: middle, page: 0)
+        elements.moveDrag(to: CGPoint(x: middle.x + 42, y: middle.y + 12))
+        elements.endDrag(cancelled: false)
+        r.check("액체 유리: 가운데에서 손가락은 물결, 펜슬은 필기", fingerCanStir && pencilCanWrite && beganStir
+                && document.elements(for: 0).first(where: { $0.id == gel.id })?.frame == gel.frame)
+        let left = CGPoint(x: gel.x + 2, y: middle.y)
+        _ = elements.beginDrag(at: left, page: 0)
+        elements.moveDrag(to: CGPoint(x: left.x + 12, y: left.y))
+        elements.endDrag(cancelled: false)
+        r.check("액체 유리: 선택한 가장자리를 끌면 메모지 이동",
+                elements.element(gel.id, page: 0)?.x == gel.x + 12)
+        var flow = MemoLiquidFlow()
+        let downhill = CGPoint(x: 0.8, y: -0.6)
+        for _ in 0..<120 { flow.advance(toward: downhill, dt: 1.0 / 30) }
+        let shifted = GelMemoGeometry.outline(gel.frame, pull: .zero, bulk: flow.bulk).boundingBoxOfPath
+        r.check("액체 유리: 오른쪽 위로 기울이면 두 축 모두 낮은 쪽으로 쏠림",
+                shifted.maxX > base.maxX + 5 && shifted.minY < base.minY - 5)
+        flow.push(at: CGPoint(x: 25, y: 40), by: CGPoint(x: -18, y: 6))
+        flow.advance(toward: .zero, dt: 1.0 / 30)
+        let hasWake = flow.wake.x < 25 && flow.impulse.x < 0 && flow.bulk.x > 0
+        var overshot = false
+        for _ in 0..<150 {
+            flow.advance(toward: .zero, dt: 1.0 / 30)
+            overshot = overshot || flow.bulk.x < -0.01
+        }
+        r.check("액체 유리: 손을 떼면 물결이 진행하고 수평에서는 출렁인 뒤 정지",
+                hasWake && overshot && flow.bulk == .zero && flow.impulse == .zero)
         _ = document.appendPage()
         await document.flush(reason: "메모지와 카드 점검")
         let read = try NoteLoader.load(url)
         let saved = read.elements[0] ?? []
+        r.check("젤 메모지: 선택한 재질이 저장 후 복원", saved.first(where: { $0.id == gel.id })?.isGelMemo == true)
         let savedMemo = saved.first(where: { $0.id == memo.id })
         r.check("메모지 필기: 저장 후 좌표와 붙은 획 복원",
                 savedMemo?.frame == memo.frame && savedMemo?.memoDrawing?.strokes.count == 1)
         r.check("앵커·미니앱: 삽입 후 노트 링크와 체크 상태를 저장",
                 saved.first(where: { $0.id == linked.id })?.anchor == anchor
                     && saved.first(where: { $0.id == checklist.id })?.widget?.entries.first?.checked == true)
+        r.check("카드 재질: 종이로 바꾼 선택을 저장 후 유지",
+                saved.first(where: { $0.id == counter.id })?.usesGlass == false
+                    && saved.first(where: { $0.id == linked.id })?.usesGlass == true)
         let preview = NoteCardPreview.load(url, index: 1)
         r.check("노트 미리보기: 두 번째 페이지만 읽어 미리보기 생성",
                 preview.count == read.pdf.pageCount && preview.count >= 2 && preview.image != nil)
+    }
+
+    @MainActor
+    private static func webCardTests(root: URL, _ r: Results) async throws {
+        let url = root.appendingPathComponent("WebCard.badnote")
+        try makePDF(url)
+        let document = try await NoteDocument.open(url)
+        defer {
+            let key = AppPaths.key(for: url)
+            try? FileManager.default.removeItem(at: AppPaths.backups.appendingPathComponent(key))
+            try? FileManager.default.removeItem(at: AppPaths.journal.appendingPathComponent(key))
+        }
+        let bridge = EditorBridge()
+        let editor = DirectEditorView(document: document, tools: .shared, bridge: bridge)
+        editor.frame = CGRect(x: 0, y: 0, width: 800, height: 960)
+        editor.layoutIfNeeded()
+        let elements = ElementController()
+        elements.host = editor
+        r.check("웹 카드: HTTPS 주소를 받고 파일 주소와 사용자 정보가 들어간 주소를 거부",
+                WebCardSource.url("example.com")?.absoluteString == "https://example.com"
+                    && WebCardSource.url("file:///etc/hosts") == nil
+                    && WebCardSource.url("https://user:secret@example.com") == nil)
+
+        let code = WebCardSource(html: "<button id='test'>준비</button>",
+                                 css: "#test { color: rgb(12, 34, 56); }",
+                                 javascript: """
+                                 document.querySelector('#test').onclick = event => {
+                                     event.target.textContent = '완료 </script>';
+                                 };
+                                 document.body.dataset.ready = 'yes';
+                                 """)
+        var element = PageElement(kind: .anchor, x: 40, y: 70, width: 300, height: 220)
+        element.anchor = .webpage(title: "실험", source: code)
+        document.updateElements([element], page: 0)
+        guard let page = editor.elementPageView(0) else { throw TestError(description: "웹 카드 페이지") }
+        elements.refresh(page)
+        r.check("웹 카드: 실행 전에는 웹뷰를 만들지 않음", !editor.subviews.contains { $0 is WebCardViewport })
+        let point = CGPoint(x: element.frame.midX, y: element.frame.midY)
+        _ = elements.activateCard(element, point: point, page: 0)
+        guard let browser = editor.subviews.compactMap({ $0 as? WebCardViewport }).first?.subviews.first as? InlineWebCard else {
+            throw TestError(description: "웹 카드 열기")
+        }
+        for _ in 0..<45 {
+            if (try? await browser.evaluateForTesting("document.body?.dataset.ready")) as? String == "yes" { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let applied = try? await browser.evaluateForTesting("""
+        (() => {
+          const button = document.querySelector('#test');
+          if (!button) return false;
+          button.click();
+          return button.textContent === '완료 </script>' && getComputedStyle(button).color === 'rgb(12, 34, 56)';
+        })()
+        """) as? Bool
+        r.check("웹 카드: 실제 웹뷰에 HTML·CSS·JS가 적용되고 버튼이 동작", applied == true)
+        elements.closeWeb()
+        await document.flush(reason: "웹 카드 점검")
+        let read = try NoteLoader.load(url)
+        r.check("웹 카드: 직접 코딩한 내용이 노트에 저장되고 다시 열림",
+                read.elements[0]?.first?.anchor?.webSource == code)
     }
 
     @MainActor

@@ -39,7 +39,9 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
 
     private let elements = ElementController()
     private let elementTap = UITapGestureRecognizer()
+    private var elementPanUsesPencil = false
     private let elementPan = UIPanGestureRecognizer()
+    private let cardSurface = UILongPressGestureRecognizer()
     private let memoGesture = InkGestureRecognizer()
     private let memoWetInk = WetInkView(frame: .zero)
     private var memoInput: MemoInput?
@@ -59,6 +61,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
     var chromeInsets: UIEdgeInsets = .zero {
         didSet {
             guard chromeInsets != oldValue else { return }
+            defer { elements.layoutWebCard() }
             let atTop = abs(canvas.contentOffset.y + canvas.contentInset.top) < 1
             updateInsets()
             if atTop { canvas.contentOffset.y = -canvas.contentInset.top }
@@ -97,6 +100,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
         elements.host = self
         elements.editingChanged = { [weak bridge] in bridge?.isEditingElement = $0 }
         elements.openAnchor = { [weak bridge] anchor in bridge?.anchorRequest = .init(anchor: anchor) }
+        elements.editWeb = { [weak bridge] page, id, anchor in bridge?.webRequest = .init(id: id, page: page, anchor: anchor) }
         elements.editWidget = { [weak bridge] page, id, widget in bridge?.widgetRequest = .init(id: id, page: page, widget: widget) }
         elements.tools = InkToolState.shared
         let pdf = document.pdf
@@ -114,21 +118,28 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
         toolPicker.addObserver(canvas)
         toolPicker.addObserver(self)
 
-        // 요소: 손가락 탭으로 고르기, 고른 요소는 손가락으로 끌기 (펜슬은 Apple 도구가 받음)
-        let fingers = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        elementTap.allowedTouchTypes = fingers
+        let elementTouches = [UITouch.TouchType.direct, .pencil].map { NSNumber(value: $0.rawValue) }
+        elementTap.allowedTouchTypes = elementTouches
         elementTap.delegate = self
         elementTap.addTarget(self, action: #selector(handleElementTap(_:)))
         canvas.addGestureRecognizer(elementTap)
-        elementPan.allowedTouchTypes = fingers
+        elementPan.allowedTouchTypes = elementTouches
         elementPan.maximumNumberOfTouches = 1
         elementPan.delegate = self
         elementPan.addTarget(self, action: #selector(handleElementPan(_:)))
         canvas.addGestureRecognizer(elementPan)
         canvas.panGestureRecognizer.require(toFail: elementPan)
         elementTap.require(toFail: memoGesture)
-        // A tap on an interactive card must not also leave an Apple PencilKit mark.
+
+        // Reserve card touches for controls, including when PencilKit would turn a slip into a stroke.
+        cardSurface.minimumPressDuration = 0
+        cardSurface.allowedTouchTypes = elementTouches
+        cardSurface.cancelsTouchesInView = false
+        cardSurface.delegate = self
+        canvas.addGestureRecognizer(cardSurface)
+        canvas.drawingGestureRecognizer.require(toFail: cardSurface)
         canvas.drawingGestureRecognizer.require(toFail: elementTap)
+        canvas.drawingGestureRecognizer.require(toFail: elementPan)
 
         let menu = UIEditMenuInteraction(delegate: self)
         addInteraction(menu)
@@ -153,6 +164,9 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
         bridge.jumpAction = { [weak self] page in self?.scroll(toPage: page, animated: true) }
         bridge.pageAddedAction = { [weak self] page in self?.pageAdded(page) }
         bridge.insertAction = { [weak self] what in self?.insert(what) }
+        bridge.updateWebAction = { [weak self] request, anchor in
+            self?.elements.updateWeb(anchor, id: request.id, page: request.page)
+        }
         bridge.updateWidgetAction = { [weak self] request, widget in
             self?.elements.updateWidget(widget, id: request.id, page: request.page)
         }
@@ -233,6 +247,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
     }
 
     override func layoutSubviews() {
+        defer { elements.layoutWebCard() }
         defer { updateBoardMap() }
         super.layoutSubviews()
         canvas.frame = bounds
@@ -419,6 +434,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
     // MARK: 스크롤
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        defer { elements.layoutWebCard() }
         defer { updateBoardMap() }
         reportZoom()
         syncUnderlay()
@@ -433,6 +449,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        defer { elements.layoutWebCard() }
         defer { updateBoardMap() }
         updateCurrentPage()
         loadVisibleCardPreviews(in: scrollView)
@@ -451,6 +468,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
     }
 
     private func updateCurrentPage() {
+        defer { elements.layoutWebCard() }
         let centerY = (canvas.contentOffset.y + canvas.bounds.height / 2) / max(canvas.zoomScale, 0.001)
         var current = 0
         for placement in placements {
@@ -514,7 +532,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
         guard !elements.isEditing, !(tools.tool.places && tools.placementArmed),
               let (page, point) = pageHit(touch.location(in: canvas)),
               let memo = elements.memo(at: point, page: page.index) else { return false }
-        if touch.type != .pencil && elements.grabs(point, page: page.index) { return false }
+        if elements.canDrag(at: point, page: page.index, withPencil: touch.type == .pencil, allowTextBody: false) { return false }
         var input = MemoInput(page: page, memo: memo, last: point)
         if let pen = canvas.tool as? PKInkingTool {
             input.builder = StrokeBuilder(inkType: pen.inkType, color: pen.color, width: pen.width,
@@ -575,24 +593,45 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
 
     private func pageHit(_ point: CGPoint) -> (PageView, CGPoint)? {
         let inPages = canvas.convert(point, to: pagesView)
+        if let selected = elements.selected, let page = elementPageView(selected.page) {
+            let local = pagesView.convert(inPages, to: page)
+            if elements.isResizeHandle(at: local, page: page.index) { return (page, local) }
+        }
         let hit = pageViews.first { $0.frame.contains(inPages) }
             ?? pageViews.first { $0.frame.insetBy(dx: -24, dy: -12).contains(inPages) }
         return hit.map { ($0, pagesView.convert(inPages, to: $0)) }
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard let (pageView, point) = pageHit(touch.location(in: canvas)) else { return gestureRecognizer === elementTap }
-        if gestureRecognizer === elementPan { return elements.grabs(point, page: pageView.index) }
-        if AppSettings.shared.fingerDrawing {
-            return (InkToolState.shared.tool.places && InkToolState.shared.placementArmed)
-                || elements.hit(point, page: pageView.index) != nil
+        let pencil = touch.type == .pencil
+        guard let (page, point) = pageHit(touch.location(in: canvas)) else {
+            return gestureRecognizer === elementTap && (!pencil || elements.isEditing)
         }
-        return true
+        let hit = elements.hit(point, page: page.index)
+        if gestureRecognizer === cardSurface {
+            return hit?.isCard == true && !elements.isInsideEditing(point, page: page.index)
+        }
+        if gestureRecognizer === elementPan {
+            elementPanUsesPencil = pencil
+            return elements.canDrag(at: point, page: page.index, withPencil: pencil, allowTextBody: false)
+        }
+        if elements.isEditing { return !elements.isInsideEditing(point, page: page.index) }
+        let tools = InkToolState.shared
+        let placing = tools.tool.places && tools.placementArmed
+        if pencil {
+            return placing || elements.pencilTapTarget(at: point, page: page.index)
+        }
+        return !AppSettings.shared.fingerDrawing || placing || hit != nil || elements.isResizeHandle(at: point, page: page.index)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        gestureRecognizer === elementTap
+        if gestureRecognizer === cardSurface || other === cardSurface {
+            let partner = gestureRecognizer === cardSurface ? other : gestureRecognizer
+            return partner === elementTap || partner === elementPan || partner === canvas.panGestureRecognizer
+                || partner === canvas.pinchGestureRecognizer
+        }
+        return gestureRecognizer === elementTap && (other === canvas.panGestureRecognizer || other === canvas.pinchGestureRecognizer)
     }
 
     @objc private func handleElementTap(_ gesture: UITapGestureRecognizer) {
@@ -601,6 +640,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
             elements.clearSelection()
             return
         }
+        if elements.isResizeHandle(at: point, page: pageView.index) { return }
         if elements.isEditing {
             if elements.isInsideEditing(point, page: pageView.index) { return }
             // 글 입력 중에 다른 데를 누르면 입력만 끝냄
@@ -609,8 +649,8 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
             return
         }
         if let hit = elements.hit(point, page: pageView.index) {
-            if elements.activateCard(hit, point: point, page: pageView.index) { return }
             pageView.elementView(hit.id)?.animateGlassTap()
+            if elements.activateCard(hit, point: point, page: pageView.index) { return }
             if elements.selected?.id == hit.id, hit.hasText {
                 elements.beginEditing()
             } else {
@@ -647,7 +687,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
             let moved = gesture.translation(in: canvas)
             let now = gesture.location(in: canvas)
             guard let (pageView, point) = pageHit(CGPoint(x: now.x - moved.x, y: now.y - moved.y)),
-                  elements.beginDrag(at: point, page: pageView.index) else {
+                  elements.beginDrag(at: point, page: pageView.index, withPencil: elementPanUsesPencil) else {
                 gesture.isEnabled = false
                 gesture.isEnabled = true
                 return
@@ -656,6 +696,9 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
             guard let page = elements.dragPage, pageViews.indices.contains(page) else { return }
             elements.moveDrag(to: gesture.location(in: pageViews[page]))
         case .ended:
+            if let page = elements.dragPage, pageViews.indices.contains(page) {
+                elements.moveDrag(to: gesture.location(in: pageViews[page]))
+            }
             elements.endDrag(cancelled: false)
         case .cancelled, .failed:
             elements.endDrag(cancelled: true)
@@ -711,6 +754,7 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
         guard abs(overlap - keyboardOverlap) > 0.5 else { return }
         keyboardOverlap = overlap
         updateInsets()
+        elements.layoutWebCard()
         if overlap == 0, !elements.isEditing { showToolPicker() }
         if let selected = elements.selected, elements.isEditing, let element = elements.selectedElement,
            pageViews.indices.contains(selected.page) {
@@ -730,6 +774,12 @@ final class PencilKitEditorView: UIView, PKCanvasViewDelegate, PKToolPickerObser
     }
 
     // MARK: ElementHost
+
+    var elementWebInsets: UIEdgeInsets {
+        var insets = chromeInsets
+        insets.bottom = max(insets.bottom, keyboardOverlap)
+        return insets
+    }
 
     var elementDocument: NoteDocument { document }
     var elementUndo: UndoManager { history }

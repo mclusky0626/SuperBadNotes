@@ -50,6 +50,7 @@ struct EditorScreen: View {
         case newWidget(NoteWidget.Kind)
         case editWidget(EditorBridge.WidgetRequest)
         case file(URL)
+        case web(EditorBridge.WebRequest?)
 
         var id: String {
             switch self {
@@ -57,6 +58,7 @@ struct EditorScreen: View {
             case .newWidget(let kind): kind.rawValue
             case .editWidget(let request): request.id.uuidString
             case .file(let url): url.absoluteString
+            case .web(let request): request?.id.uuidString ?? "new-web-card"
             }
         }
     }
@@ -100,6 +102,7 @@ struct EditorScreen: View {
                              onAnalyze: { bridge.finishEditing(); showAnalysis = true },
                              onNoteAnchor: { cardSheet = .notes($0) },
                              onFileAnchor: { presentImporter(.anchor) },
+                             onWebCard: { cardSheet = .web(nil) },
                              onWidget: { cardSheet = .newWidget($0) },
                              onPickPhoto: { bridge.cancelImagePlacement(); showPhotos = true },
                              onPickFile: { bridge.cancelImagePlacement(); presentImporter(.image) },
@@ -163,6 +166,12 @@ struct EditorScreen: View {
                 bridge.widgetRequest = nil
             }
         }
+        .onChange(of: bridge.webRequest?.id) { _, _ in
+            if let request = bridge.webRequest {
+                cardSheet = .web(request)
+                bridge.webRequest = nil
+            }
+        }
         .sheet(item: $cardSheet) { sheet in
             switch sheet {
             case .notes(let embedded):
@@ -173,6 +182,11 @@ struct EditorScreen: View {
                 EditNoteWidget(widget: request.widget) { bridge.updateWidgetAction?(request, $0) }
             case .file(let url):
                 OpenAnchorFile(url: url)
+            case .web(let request):
+                WebCardEditor(anchor: request?.anchor) { anchor in
+                    if let request { bridge.updateWebAction?(request, anchor) }
+                    else { insertAnchor(anchor) }
+                }
             }
         }
         .onChange(of: bridge.page) { _, page in ReadingPosition.set(page, for: note.url) }
@@ -275,7 +289,9 @@ struct EditorScreen: View {
 
     private func insertAnchor(_ anchor: NoteAnchor) {
         let preview = anchor.kind == .preview
-        var card = PageElement(kind: .anchor, x: 0, y: 0, width: preview ? 270 : 230, height: preview ? 320 : 83)
+        let web = anchor.kind == .web
+        var card = PageElement(kind: .anchor, x: 0, y: 0, width: web ? 420 : (preview ? 270 : 230),
+                               height: web ? 365 : (preview ? 320 : 83))
         card.anchor = anchor
         bridge.insert(.card(card))
     }

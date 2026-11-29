@@ -277,7 +277,7 @@ final class PageView: UIView {
     // MARK: 요소
 
     /// 문서의 요소 목록에 맞춰 뷰를 더하고·빼고·고침 (순서 = 목록 순서, 뒤가 위)
-    func setElements(_ elements: [PageElement], image: @escaping (String) -> CGImage?, animated: Bool = false) {
+    func setElements(_ elements: [PageElement], image: @escaping (String) -> CGImage?, darkPaper: Bool = false, animated: Bool = false) {
         let scene = glassPlacement.scene
         let items = elements.map { GlassSceneItem(element: $0, picture: $0.imageID.flatMap(image)) }
         if !scene.items.elementsEqual(items, by: { $0.element == $1.element && $0.picture === $1.picture }) {
@@ -303,7 +303,7 @@ final class PageView: UIView {
                 if view.textView == nil { view.apply(element, image: picture) }
                 elementLayer.bringSubviewToFront(view)
             } else {
-                let view = ElementView(element: element, image: picture, scene: scene)
+                let view = ElementView(element: element, image: picture, scene: scene, darkPaper: darkPaper)
                 elementLayer.addSubview(view)
                 elementViews[element.id] = view
                 if animated {

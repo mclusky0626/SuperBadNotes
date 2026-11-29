@@ -10,27 +10,49 @@ struct NoteCardView: View {
     let element: PageElement
     let pageIndex: Int
     let preview: NoteCardPreview?
+    let darkPaper: Bool
+
+    private var accent: Color {
+        darkPaper && element.usesGlass ? Color(uiColor: .systemCyan) : ThemeStore.shared.accent
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 7) {
-                Image(systemName: element.widget?.kind.icon ?? (element.anchor?.kind == .preview ? "book.pages" : "link"))
-                    .foregroundStyle(.blue)
+                Image(systemName: element.widget?.kind.icon ?? (element.anchor?.kind == .web ? "globe" : (element.anchor?.kind == .preview ? "book.pages" : "link")))
+                    .foregroundStyle(accent)
                 Text(element.anchor?.title ?? element.widget?.title ?? "").lineLimit(1)
                 Spacer(minLength: 2)
-                Image(systemName: "ellipsis").foregroundStyle(.secondary)
-                    .frame(width: 28)
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 24)
+                    .background(.primary.opacity(0.06), in: .capsule)
             }
             .font(.system(size: 15, weight: .semibold))
             .padding(.leading, 12)
             .padding(.trailing, 5)
             .frame(height: Self.header)
             if let anchor = element.anchor {
-                if anchor.kind == .preview {
+                if anchor.kind == .web {
+                    VStack(spacing: 8) {
+                        Image(systemName: anchor.webSource == nil ? "globe" : "chevron.left.forwardslash.chevron.right")
+                            .font(.system(size: 26, weight: .light))
+                        Text(anchor.webSource == nil ? "웹페이지 열기" : "코드 실행")
+                            .font(.subheadline.weight(.semibold))
+                        if let host = anchor.webURL?.host {
+                            Text(host).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(accent)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if anchor.kind == .preview {
                     ZStack {
-                        Color(uiColor: .secondarySystemBackground)
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(.primary.opacity(element.usesGlass ? 0.10 : 0.055))
                         if let image = preview?.image {
-                            Image(uiImage: image).resizable().scaledToFit().padding(5)
+                            Image(uiImage: image).resizable().scaledToFit()
+                                .shadow(color: .black.opacity(0.16), radius: 3, y: 2)
+                                .padding(7)
                         } else if preview != nil {
                             Label("노트를 열 수 없어요", systemImage: "doc.badge.ellipsis")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -38,6 +60,7 @@ struct NoteCardView: View {
                             ProgressView()
                         }
                     }
+                    .padding(.horizontal, 8)
                     HStack {
                         arrow("chevron.left", enabled: pageIndex > 0)
                         Spacer(minLength: 0)
@@ -52,7 +75,7 @@ struct NoteCardView: View {
                 } else {
                     Label(anchor.kind == .file ? "파일 열기" : "노트 열기", systemImage: "arrow.up.right")
                         .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(accent)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
@@ -64,7 +87,7 @@ struct NoteCardView: View {
                             let entry = widget.entries[index]
                             Label(entry.text, systemImage: entry.checked ? "checkmark.circle.fill" : "circle")
                                 .lineLimit(1)
-                                .foregroundStyle(entry.checked ? Color.secondary : Color.primary)
+                                .foregroundStyle(entry.checked ? accent : Color.primary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .frame(height: Self.row)
                         }
@@ -83,16 +106,24 @@ struct NoteCardView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(.primary)
-        .background(Color(uiColor: .systemBackground))
+        .background {
+            if !element.usesGlass {
+                RoundedRectangle(cornerRadius: element.cornerRadius)
+                    .fill(Color(uiColor: .systemBackground))
+                    .overlay { RoundedRectangle(cornerRadius: element.cornerRadius).strokeBorder(.secondary.opacity(0.22)) }
+            }
+        }
         .clipShape(.rect(cornerRadius: element.cornerRadius))
-        .overlay { RoundedRectangle(cornerRadius: element.cornerRadius).strokeBorder(.secondary.opacity(0.3)) }
-        .environment(\.colorScheme, .light)
+        .environment(\.colorScheme, darkPaper && element.usesGlass ? .dark : .light)
     }
 
     private func arrow(_ icon: String, enabled: Bool = true) -> some View {
         Image(systemName: icon)
-            .foregroundStyle(enabled ? Color.blue : Color.secondary.opacity(0.45))
+            .foregroundStyle(enabled ? accent : Color.secondary.opacity(0.5))
+            .frame(width: 27, height: 27)
+            .background(accent.opacity(enabled ? 0.11 : 0.035), in: .circle)
             .frame(width: 44, height: Self.footer)
     }
 

@@ -238,7 +238,11 @@ struct ContentView: View {
                 guard let prepared = ElementImages.prepare(photo.pngData() ?? Data()) else { return }
                 var picture = PageElement(kind: .image, x: 20, y: 60, width: 555, height: 416)
                 picture.imageID = prepared.id
-                _ = try PDFInkWriter.apply(content: [0: PageContent(drawing: PKDrawing(strokes: [stroke]), elements: [picture, word])],
+                var liquid = PageElement(kind: .sticky, x: 98, y: 416, width: 260, height: 148)
+                liquid.gelMemo = true
+                liquid.text = "흐르는 Liquid Glass"
+                liquid.glassTint = 0.12
+                _ = try PDFInkWriter.apply(content: [0: PageContent(drawing: PKDrawing(strokes: [stroke]), elements: [picture, word, liquid])],
                                            images: [prepared.id: prepared.data], to: url)
                 await openNote(url)
             } catch {

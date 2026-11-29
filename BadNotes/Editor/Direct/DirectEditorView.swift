@@ -26,16 +26,17 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     private var pageViews: [PageView] = []
     private let history = UndoManager()
     private let inkGesture = InkGestureRecognizer()
+    private var deferredInk: (page: PageView, sample: InputSample)?
     private let undoTap = UITapGestureRecognizer()
     private let redoTap = UITapGestureRecognizer()
     private var editMenu: UIEditMenuInteraction?
     /// 텍스트 상자·메모지·사진
     private let elements = ElementController()
     private let elementTap = UITapGestureRecognizer()
+    private var elementPanUsesPencil = false
     private let elementPan = UIPanGestureRecognizer()
     /// 키보드가 가린 높이 (그만큼 아래 여백을 더 줌)
     private var keyboardOverlap: CGFloat = 0
-    private var editingEndedAt: CFTimeInterval = 0
     /// 이미지 도구로 누른 자리 (사진을 고르면 거기에)
     private var pendingImage: (page: Int, point: CGPoint)?
 
@@ -69,6 +70,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     var chromeInsets: UIEdgeInsets = .zero {
         didSet {
             guard chromeInsets != oldValue else { return }
+            defer { elements.layoutWebCard() }
             endFlip(complete: true)
             let atTop = abs(scrollView.contentOffset.y + scrollView.contentInset.top) < 1
             if bookMode, !useTwoUp, laidOutSize != .zero, abs(scrollView.zoomScale - fitZoom) < 0.001 {
@@ -118,6 +120,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         elements.host = self
         elements.editingChanged = { [weak bridge] in bridge?.isEditingElement = $0 }
         elements.openAnchor = { [weak bridge] anchor in bridge?.anchorRequest = .init(anchor: anchor) }
+        elements.editWeb = { [weak bridge] page, id, anchor in bridge?.webRequest = .init(id: id, page: page, anchor: anchor) }
         elements.editWidget = { [weak bridge] page, id, widget in bridge?.widgetRequest = .init(id: id, page: page, widget: widget) }
         elements.tools = tools
         if document.isBoard { bookMode = false }
@@ -134,6 +137,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         addSubview(wetView)
 
         inkGesture.delegate = self
+        inkGesture.waitForMovement = { [weak self] in self?.reservePhotoTap($0) ?? false }
         inkGesture.onBegan = { [weak self] touch, event in self?.inputBegan(touch, event) ?? false }
         inkGesture.onMoved = { [weak self] touch, event in self?.inputMoved(touch, event) }
         inkGesture.onEnded = { [weak self] touch, event, cancelled in self?.inputEnded(touch, event, cancelled: cancelled) }
@@ -190,6 +194,9 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         bridge.jumpAction = { [weak self] page in self?.scroll(toPage: page, animated: true) }
         bridge.pageAddedAction = { [weak self] page in self?.pageAdded(page) }
         bridge.insertAction = { [weak self] what in self?.insert(what) }
+        bridge.updateWebAction = { [weak self] request, anchor in
+            self?.elements.updateWeb(anchor, id: request.id, page: request.page)
+        }
         bridge.updateWidgetAction = { [weak self] request, widget in
             self?.elements.updateWidget(widget, id: request.id, page: request.page)
         }
@@ -272,6 +279,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     }
 
     override func layoutSubviews() {
+        defer { elements.layoutWebCard() }
         defer { updateBoardMap() }
         super.layoutSubviews()
         scrollView.frame = bounds
@@ -733,6 +741,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        defer { elements.layoutWebCard() }
         defer { updateBoardMap() }
         reportZoom()
         updateInsets()
@@ -752,6 +761,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        defer { elements.layoutWebCard() }
         defer { updateBoardMap() }
         updateCurrentPage()
         loadVisibleCardPreviews(in: scrollView)
@@ -778,6 +788,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     }
 
     private func updateCurrentPage() {
+        defer { elements.layoutWebCard() }
         if bookMode {
             guard rows.indices.contains(currentRow) else { return }
             for index in rows[currentRow] where pageViews.indices.contains(index) {
@@ -880,23 +891,30 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         }
     }
 
+    private func reservePhotoTap(_ touch: UITouch) -> Bool {
+        deferredInk = nil
+        guard touch.type == .pencil, tools.tool.draws, !elements.isEditing,
+              let page = elementPage(at: touch.location(in: contentView)),
+              let sample = samples(touch, nil, in: page).first,
+              elements.hit(sample.location, page: page.index)?.kind == .image,
+              !elements.canDrag(at: sample.location, page: page.index, withPencil: true,
+                                allowTextBody: tools.tool == .lasso) else { return false }
+        deferredInk = (page, sample)
+        return true
+    }
+
     private func inputBegan(_ touch: UITouch, _ event: UIEvent) -> Bool {
-        guard let pageView = pageView(at: touch.location(in: contentView)) else { return false }
-        let location = touch.location(in: pageView)
-        if touch.type != .pencil, elements.hit(location, page: pageView.index)?.isCard == true { return false }
-        // 고치는 중인 글상자 안은 글상자가 받음 (펜슬 손글씨 입력 포함)
-        if elements.isEditing {
-            if elements.isInsideEditing(location, page: pageView.index) { return false }
-            // 다른 데를 누르면 글 입력만 끝냄 (그 탭으로 새 글상자를 또 만들지 않게)
-            elements.endEditing()
-            editingEndedAt = CACurrentMediaTime()
-            if tools.tool.places { return false }
-        }
-        // 텍스트 도구는 탭으로, 고른 요소를 잡은 펜슬은 끌기로
-        // 텍스트·메모지·이미지 도구는 탭으로 놓음
+        let deferred = deferredInk
+        deferredInk = nil
+        guard let pageView = deferred?.page ?? elementPage(at: touch.location(in: contentView)) else { return false }
+        let location = deferred?.sample.location ?? touch.location(in: pageView)
+        if elements.isResizeHandle(at: location, page: pageView.index)
+            || elements.hit(location, page: pageView.index)?.isCard == true { return false }
+        // Input inside the text view stays there. A tap outside finishes editing before a new stroke can start.
+        if elements.isEditing { return false }
         if tools.tool.places { return false }
-        // 고른 요소를 잡으면 옮기기 (손가락은 늘, 펜슬은 올가미일 때)
-        if touch.type != .pencil || tools.tool == .lasso, elements.grabs(location, page: pageView.index) { return false }
+        if elements.canDrag(at: location, page: pageView.index, withPencil: touch.type == .pencil,
+                            allowTextBody: tools.tool == .lasso || tools.tool == .text) { return false }
         // 다른 데 쓰기 시작하면 고른 요소는 놓아 줌
         if elements.selected != nil { elements.clearSelection() }
         editMenu?.dismissMenu()
@@ -906,7 +924,8 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
             return false
         case .pen, .highlighter:
             clearSelection()
-            var newBuilder = tools.makeStrokeBuilder(startTime: touch.timestamp)
+            var newBuilder = tools.makeStrokeBuilder(startTime: deferred?.sample.time ?? touch.timestamp)
+            if let start = deferred?.sample { newBuilder.add(start) }
             for sample in samples(touch, event, in: pageView) { newBuilder.add(sample) }
             builder = newBuilder
             let memo = elements.memo(at: location, page: pageView.index)?.id
@@ -1275,50 +1294,55 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if gestureRecognizer === elementTap {
-            // 펜슬은 텍스트 도구일 때만 (나머지 도구에서는 필기)
-            if touch.type == .pencil { return tools.tool.places }
-            // 손가락 필기를 켰으면 손가락도 필기 → 텍스트·올가미 도구에서만, 또는 고른 요소를 다시 누를 때
+        if gestureRecognizer === elementTap || gestureRecognizer === elementPan {
+            let pencil = touch.type == .pencil
+            guard let page = elementPage(at: touch.location(in: contentView)) else {
+                return gestureRecognizer === elementTap && (!pencil || elements.isEditing)
+            }
+            let point = touch.location(in: page)
+            if gestureRecognizer === elementPan {
+                elementPanUsesPencil = pencil
+                return elements.canDrag(at: point, page: page.index, withPencil: pencil,
+                                        allowTextBody: tools.tool == .lasso || tools.tool == .text)
+            }
+            if elements.isEditing { return !elements.isInsideEditing(point, page: page.index) }
+            if pencil {
+                return elements.pencilTapTarget(at: point, page: page.index) || (tools.tool.places && tools.placementArmed)
+            }
             if AppSettings.shared.fingerDrawing {
-                let hit = elementAt(touch)
+                let hit = elements.hit(point, page: page.index)
                 return hit?.isCard == true || tools.tool.places || tools.tool == .lasso
                     || (elements.selected != nil && hit?.id == elements.selected?.id)
             }
-            return true
-        }
-        if gestureRecognizer === elementPan {
-            if touch.type == .pencil, tools.tool != .lasso, tools.tool != .text { return false }
-            guard let pageView = pageView(at: touch.location(in: contentView)) else { return false }
-            return elements.grabs(touch.location(in: pageView), page: pageView.index)
         }
         return true
     }
 
-    private func elementAt(_ touch: UITouch) -> PageElement? {
-        guard let pageView = pageView(at: touch.location(in: contentView)) else { return nil }
-        return elements.hit(touch.location(in: pageView), page: pageView.index)
+    private func elementPage(at point: CGPoint) -> PageView? {
+        if let selected = elements.selected, let page = elementPageView(selected.page), !page.isHidden,
+           elements.isResizeHandle(at: contentView.convert(point, to: page), page: page.index) { return page }
+        return pageView(at: point)
     }
 
     // MARK: 요소 (텍스트 상자·메모지·사진)
 
     @objc private func handleElementTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended else { return }
-        guard let pageView = pageView(at: gesture.location(in: contentView)) else {
+        guard let pageView = elementPage(at: gesture.location(in: contentView)) else {
             elements.clearSelection()
             return
         }
         let point = gesture.location(in: pageView)
+        if elements.isResizeHandle(at: point, page: pageView.index) { return }
         if elements.isEditing {
             if elements.isInsideEditing(point, page: pageView.index) { return }
             // 글 입력 중에 다른 데를 누르면 입력만 끝냄
             elements.endEditing()
             return
         }
-        // 방금 펜슬 터치로 입력을 끝낸 그 탭이면 아무것도 안 함
-        if CACurrentMediaTime() - editingEndedAt < 0.6 { return }
         if let hit = elements.hit(point, page: pageView.index) {
-            if elements.activateCard(hit, point: point, page: pageView.index) { return }
             pageView.elementView(hit.id)?.animateGlassTap()
+            if elements.activateCard(hit, point: point, page: pageView.index) { return }
             clearSelection()
             if elements.selected?.id == hit.id, hit.hasText {
                 elements.beginEditing()
@@ -1363,8 +1387,8 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
             let moved = gesture.translation(in: contentView)
             let now = gesture.location(in: contentView)
             let start = CGPoint(x: now.x - moved.x, y: now.y - moved.y)
-            guard let pageView = pageView(at: start),
-                  elements.beginDrag(at: contentView.convert(start, to: pageView), page: pageView.index) else {
+            guard let pageView = elementPage(at: start),
+                  elements.beginDrag(at: contentView.convert(start, to: pageView), page: pageView.index, withPencil: elementPanUsesPencil) else {
                 gesture.isEnabled = false
                 gesture.isEnabled = true
                 return
@@ -1373,6 +1397,9 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
             guard let page = elements.dragPage, pageViews.indices.contains(page) else { return }
             elements.moveDrag(to: gesture.location(in: pageViews[page]))
         case .ended:
+            if let page = elements.dragPage, pageViews.indices.contains(page) {
+                elements.moveDrag(to: gesture.location(in: pageViews[page]))
+            }
             elements.endDrag(cancelled: false)
         case .cancelled, .failed:
             elements.endDrag(cancelled: true)
@@ -1431,6 +1458,7 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         guard abs(overlap - keyboardOverlap) > 0.5 else { return }
         keyboardOverlap = overlap
         updateInsets()
+        elements.layoutWebCard()
         if let selected = elements.selected, elements.isEditing, let element = elements.selectedElement,
            pageViews.indices.contains(selected.page) {
             elementReveal(element.frame, in: pageViews[selected.page])
@@ -1438,6 +1466,12 @@ final class DirectEditorView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     }
 
     // MARK: ElementHost
+
+    var elementWebInsets: UIEdgeInsets {
+        var insets = chromeInsets
+        insets.bottom = max(insets.bottom, keyboardOverlap)
+        return insets
+    }
 
     var elementDocument: NoteDocument { document }
     var elementUndo: UndoManager { history }

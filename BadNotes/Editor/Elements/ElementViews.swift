@@ -51,7 +51,9 @@ final class ElementView: UIView {
     /// 사진 요소의 사진 (페이지를 화면 밖에서 그릴 때 씀)
     var picture: CGImage? { image }
     private var glass: GlassShapeHost?
+    private var gel: GelMemoSurface?
     private let placement: GlassPlacement?
+    private let darkPaper: Bool
     /// 유리 글자: 글자 모양으로 오려 낸 진짜 유리
     private var glyphGlass: GlassShapeHost?
     private var tiles: TiledView?
@@ -63,7 +65,8 @@ final class ElementView: UIView {
     private var previewPage = 0
     private(set) var textView: UITextView?
 
-    init(element: PageElement, image: CGImage?, scene: GlassScene? = nil) {
+    init(element: PageElement, image: CGImage?, scene: GlassScene? = nil, darkPaper: Bool = false) {
+        self.darkPaper = darkPaper
         placement = scene.map { GlassPlacement($0, owner: element.id, rect: element.frame) }
         self.element = element
         self.image = image
@@ -92,6 +95,9 @@ final class ElementView: UIView {
             return
         }
         if new.isCard, old.isCard, old.anchor == new.anchor {
+            let materialChanged = (old.usesGlass, old.glassClear, old.glassTint, old.fillColor)
+                != (new.usesGlass, new.glassClear, new.glassTint, new.fillColor)
+            updatePanel(force: materialChanged)
             updateCard()
         } else if old.attachedInk != new.attachedInk, moved.withoutMemoInk == new.withoutMemoInk,
                   old.frame.size == new.frame.size, !imageChanged {
@@ -104,6 +110,7 @@ final class ElementView: UIView {
     private func resetPreview() {
         card?.frame = bounds
         updatePanel()
+        if element.isGelMemo { return }
         tiles?.transform = .identity
         tiles?.frame = bounds
     }
@@ -114,6 +121,7 @@ final class ElementView: UIView {
         placement?.rect = frame
         updatePanel()
         card?.frame = bounds
+        if element.isGelMemo { return }
         if let tiles {
             if element.kind == .image {
                 // 사진은 비율 그대로 늘려 보여 줌
@@ -128,7 +136,41 @@ final class ElementView: UIView {
         }
     }
 
+    func stirLiquid(at point: CGPoint) { gel?.stir(at: point) }
+    func endStirring() { gel?.endStir() }
+    func stretchGel(_ point: CGPoint) { gel?.stretch(point) }
+    func releaseGel(cancelled: Bool) { gel?.release(cancelled: cancelled) }
+    func resetGelShape() { gel?.resetShape() }
+
+    private func applyGelDistortion(_ transform: CGAffineTransform) {
+        for view in [tiles as UIView?, glyphGlass, memoTiles, memoGlass] {
+            view?.layer.setAffineTransform(transform)
+        }
+    }
+
     private func updatePanel(force: Bool = false) {
+        if element.isGelMemo {
+            glass?.removeFromSuperview()
+            glass = nil
+            let strength = element.glassTint * element.fillColor.a
+            let surface: GelMemoSurface
+            if let gel {
+                surface = gel
+            } else {
+                surface = GelMemoSurface(tint: element.fillColor.uiColor, strength: strength, clear: element.glassClear, placement: placement)
+                surface.distortInk = { [weak self] transform in self?.applyGelDistortion(transform) }
+                insertSubview(surface, at: 0)
+                gel = surface
+            }
+            if force { surface.setMaterial(tint: element.fillColor.uiColor, strength: strength, clear: element.glassClear) }
+            surface.fit(bounds)
+            return
+        }
+        if let gel {
+            gel.removeFromSuperview()
+            self.gel = nil
+            applyGelDistortion(.identity)
+        }
         if !force, let glass, glass.frame == bounds.insetBy(dx: -1, dy: -1).integral { return }
         guard element.usesGlass, var mark = GlassMark(
             outline: UIBezierPath(roundedRect: bounds, cornerRadius: element.cornerRadius).cgPath,
@@ -142,6 +184,7 @@ final class ElementView: UIView {
         if let glass { glass.update([mark]) }
         else {
             let panel = GlassShapeHost(marks: [mark], placement: placement, surface: .panel)
+            if element.isCard { panel.overrideUserInterfaceStyle = darkPaper ? .dark : .light }
             insertSubview(panel, at: 0)
             glass = panel
         }
@@ -159,6 +202,7 @@ final class ElementView: UIView {
 
     private func rebuild() {
         if element.isCard {
+            updatePanel(force: true)
             updateCard()
             loadPreviewIfVisible()
             return
@@ -191,11 +235,12 @@ final class ElementView: UIView {
         tiles = view
         updateGlyphs()
         updateMemoInk(element.memoDrawing)
+        gel?.syncInk()
     }
 
     private func updateCard() {
         let configuration = UIHostingConfiguration {
-            NoteCardView(element: element, pageIndex: previewPage, preview: preview)
+            NoteCardView(element: element, pageIndex: previewPage, preview: preview, darkPaper: darkPaper)
         }.margins(.all, 0)
         if let card {
             card.configuration = configuration
@@ -288,6 +333,7 @@ final class ElementView: UIView {
             addSubview(glass)
             memoGlass = glass
         }
+        gel?.syncInk()
     }
 
     private func updateGlyphs() {
