@@ -1,11 +1,14 @@
+import CryptoKit
 import Foundation
 import PDFKit
 import PencilKit
 import UIKit
 import Vision
 
-nonisolated struct NoteAnalysisPage: Identifiable, Sendable {
-    let id: Int
+nonisolated struct NoteAnalysisPage: Identifiable, Sendable, Codable {
+    var id: Int
+    /// 이 페이지 내용의 지문. 같으면 다시 읽지 않고 저장해 둔 결과를 씀
+    var fingerprint = ""
     var isCover = false
     var inkCount = 0
     var memoCount = 0
@@ -15,7 +18,7 @@ nonisolated struct NoteAnalysisPage: Identifiable, Sendable {
     var scanIncomplete = false
     var blocks: [Block] = []
 
-    struct Block: Sendable {
+    struct Block: Sendable, Codable {
         let source: String
         let text: String
     }
@@ -32,7 +35,9 @@ nonisolated struct NoteAnalysisPage: Identifiable, Sendable {
 }
 
 nonisolated enum NoteAnalysisScan {
-    static func read(_ url: URL, progress: @Sendable (Int, Int) -> Void) throws -> [NoteAnalysisPage] {
+    /// reuse: 지문 → 전에 읽은 페이지. 지문이 같은 페이지는 OCR을 다시 안 함
+    static func read(_ url: URL, reuse: [String: NoteAnalysisPage] = [:],
+                     progress: @Sendable (Int, Int) -> Void) throws -> [NoteAnalysisPage] {
         let data = try NoteLoader.coordinatedRead(url)
         guard let pdf = PDFDocument(data: data), pdf.pageCount > 0 else { throw NoteLoader.LoadError.unreadable }
         guard !pdf.isLocked else { throw NoteLoader.LoadError.locked }
@@ -44,10 +49,21 @@ nonisolated enum NoteAnalysisScan {
         var photoText: [String: String] = [:]
         var pages: [NoteAnalysisPage] = []
         let pageCount = pdf.pageCount
+        let placeNames = board ? BoardPlace.load(from: pdf).map(\.name).joined(separator: "\n") : ""
         progress(0, pageCount)
         for index in 0..<pageCount {
             try Task.checkCancellation()
-            let scanned = try autoreleasepool {
+            let isCover = index == 0 && cover
+            let print = pdf.page(at: index).map {
+                fingerprint($0, cover: isCover, extra: board && index == 0 ? placeNames : "")
+            } ?? ""
+            if !print.isEmpty, var known = reuse[print] {
+                known.id = index
+                pages.append(known)
+                progress(index + 1, pageCount)
+                continue
+            }
+            var scanned = try autoreleasepool {
                 var result = NoteAnalysisPage(id: index, isCover: index == 0 && cover)
                 guard let page = pdf.page(at: index) else {
                     result.scanIncomplete = true
@@ -129,14 +145,42 @@ nonisolated enum NoteAnalysisScan {
                 }
                 try readInk(extracted.drawing, in: canvas, using: ocr, source: "페이지 손글씨", result: &result)
                 if board, index == 0 {
-                    append(BoardPlace.load(from: pdf).map(\.name).joined(separator: "\n"), source: "화이트보드 책갈피", to: &result)
+                    append(placeNames, source: "화이트보드 책갈피", to: &result)
                 }
                 return result
             }
+            // 다 읽은 페이지만 지문을 남김 (일부 실패면 다음에 다시 시도)
+            if !scanned.scanIncomplete { scanned.fingerprint = print }
             pages.append(scanned)
             progress(index + 1, pageCount)
         }
         return pages
+    }
+
+    /// 페이지가 분석에 쓰는 것 전부: 문서 글자, 크기, BadNotes 필기·요소 원본, 다른 주석
+    static func fingerprint(_ page: PDFPage, cover: Bool, extra: String) -> String {
+        var hasher = SHA256()
+        func add(_ text: String) {
+            hasher.update(data: Data(text.utf8))
+            hasher.update(data: Data([0]))
+        }
+        add("v1 \(cover)")
+        add(page.string ?? "")
+        add(PageGeometry(page: page).serialized)
+        let keys = [InkPayload.inkKey, InkPayload.metaKey, ElementPayload.elementsKey,
+                    ElementPayload.imagesKey, ElementPayload.metaKey]
+        var parts: [String] = []
+        for annotation in page.annotations {
+            let values = keys.map { annotation.value(forAnnotationKey: $0) as? String ?? "" }
+            if values.allSatisfy(\.isEmpty) {
+                parts.append("\(annotation.type ?? "") \(annotation.bounds) \(annotation.contents ?? "")")
+            } else {
+                parts.append(values.joined(separator: "\u{1}"))
+            }
+        }
+        parts.sorted().forEach(add)
+        add(extra)
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private static func append(_ text: String, source: String, to page: inout NoteAnalysisPage) {

@@ -167,6 +167,35 @@ nonisolated enum SelfTest {
                         $0.source == "삽입 이미지에서 인식" && $0.text.contains("MITOCHONDRIA")
                     }) == true, pages.last?.text ?? "")
 
+        do {
+            // 지문이 같은 페이지는 다시 안 읽고, 바뀐 페이지만 다시 읽음
+            var marked = pages
+            for i in marked.indices { marked[i].blocks.append(.init(source: "표시", text: "REUSED")) }
+            let reuse = Dictionary(marked.map { ($0.fingerprint, $0) }, uniquingKeysWith: { a, _ in a })
+            let same = try NoteAnalysisScan.read(url, reuse: reuse) { _, _ in }
+            r.check("AI 분석 저장: 안 바뀐 노트는 페이지를 다시 읽지 않음",
+                    pages.allSatisfy { !$0.fingerprint.isEmpty } && same.count == 2
+                        && same.allSatisfy { $0.text.contains("REUSED") })
+            var edited = memo
+            edited.text = "광합성과 엽록체"
+            _ = try PDFInkWriter.apply(content: [1: PageContent(drawing: PKDrawing(), elements: [edited, photo, widget])],
+                                       images: [image.id: image.data], to: url)
+            let changed = try NoteAnalysisScan.read(url, reuse: reuse) { _, _ in }
+            r.check("AI 분석 저장: 바뀐 페이지만 다시 읽음",
+                    changed.count == 2 && changed[0].text.contains("REUSED") && !changed[1].text.contains("REUSED")
+                        && changed[1].text.contains("광합성과 엽록체"), changed.map(\.text).joined(separator: " | "))
+            let key = NoteAnalysisStore.overviewKey(NoteEvidence.passages(from: changed))
+            let overview = NoteOverview(summary: "요약", points: ["점"], sections: [.init(id: 0, pages: [1], title: "주제", summary: "내용")])
+            NoteAnalysisStore.save(NoteAnalysisRecord(pages: changed, overview: overview, overviewKey: key), for: url)
+            let loaded = NoteAnalysisStore.load(for: url)
+            try? FileManager.default.removeItem(at: NoteAnalysisStore.url(for: url))
+            r.check("AI 분석 저장: 요약과 페이지를 저장했다가 다시 읽음",
+                    loaded?.overview?.summary == "요약" && loaded?.overviewKey == key
+                        && loaded?.pages.map(\.fingerprint) == changed.map(\.fingerprint)
+                        && key == NoteAnalysisStore.overviewKey(NoteEvidence.passages(from: loaded?.pages ?? []))
+                        && key != NoteAnalysisStore.overviewKey(NoteEvidence.passages(from: pages)))
+        }
+
         let longBody = String(repeating: "세포의 일반적인 역할과 관찰 방법을 기록했다. ", count: 320)
         let target = "엽록소는 빛에너지를 흡수한다."
         let longNote = [

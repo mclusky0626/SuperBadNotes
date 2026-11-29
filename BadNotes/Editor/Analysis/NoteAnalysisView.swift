@@ -5,6 +5,11 @@ final class NoteAnalysisCache {
     var revision: Int?
     var pages: [NoteAnalysisPage] = []
     var overview: NoteOverview?
+    var overviewKey: String?
+    /// 디스크에 저장해 둔 결과를 이미 읽었는지
+    var loadedRecord = false
+    /// 다시 분석: 저장된 결과를 무시하고 처음부터
+    var forceFresh = false
 }
 
 struct NoteAnalysisView: View {
@@ -266,6 +271,8 @@ struct NoteAnalysisView: View {
         cache.revision = nil
         cache.pages = []
         cache.overview = nil
+        cache.overviewKey = nil
+        cache.forceFresh = true
         answer = nil
         questionError = false
         runID = UUID()
@@ -276,8 +283,15 @@ struct NoteAnalysisView: View {
         aiMessage = nil
         defer { if id == runID { work = nil } }
         if cache.revision != note.contentRevision {
-            cache.pages = []
-            cache.overview = nil
+            // 앱을 껐다 켜도 전에 읽은 페이지와 요약을 다시 씀
+            if !cache.loadedRecord, !cache.forceFresh, let record = NoteAnalysisStore.load(for: note.url) {
+                cache.pages = record.pages
+                cache.overview = record.overview
+                cache.overviewKey = record.overviewKey
+            }
+            cache.loadedRecord = true
+            let reuse = cache.forceFresh ? [:] : Dictionary(cache.pages.filter { !$0.fingerprint.isEmpty }
+                .map { ($0.fingerprint, $0) }, uniquingKeysWith: { first, _ in first })
             work = .saving
             // Saving should finish even if the analysis sheet is dismissed.
             let save = Task { await note.flush(reason: "AI 노트 분석") }
@@ -291,7 +305,7 @@ struct NoteAnalysisView: View {
             let revision = note.contentRevision
             work = .scanning(0, note.pageCount)
             let scanner = Task.detached(priority: .userInitiated) {
-                try NoteAnalysisScan.read(url) { completed, total in
+                try NoteAnalysisScan.read(url, reuse: reuse) { completed, total in
                     Task { @MainActor in
                         guard id == runID, case .scanning(let current, _) = work, completed >= current else { return }
                         work = .scanning(completed, total)
@@ -310,12 +324,21 @@ struct NoteAnalysisView: View {
                 }
                 cache.pages = pages
                 cache.revision = revision
+                cache.forceFresh = false
             } catch {
                 if !Task.isCancelled, id == runID { scanError = error.localizedDescription }
                 return
             }
         }
-        guard cache.overview == nil else { return }
+        let pages = cache.pages
+        let evidence = await Task.detached(priority: .userInitiated) { NoteEvidence.passages(from: pages) }.value
+        guard id == runID else { return }
+        let key = NoteAnalysisStore.overviewKey(evidence)
+        // 글자가 그대로면 요약도 그대로 (필기 모양만 바뀐 경우 등)
+        if cache.overview != nil, cache.overviewKey == key { return }
+        cache.overview = nil
+        cache.overviewKey = nil
+        persist()
         guard cache.pages.contains(where: { !$0.blocks.isEmpty }) else {
             aiMessage = "요약할 수 있는 글자를 찾지 못했어요. 페이지 목록에서 필기와 이미지가 있는 쪽을 확인할 수 있어요."
             return
@@ -325,20 +348,27 @@ struct NoteAnalysisView: View {
             return
         }
         work = .writing(0, 1)
-        let pages = cache.pages
-        let evidence = await Task.detached(priority: .userInitiated) { NoteEvidence.passages(from: pages) }.value
         do {
             try Task.checkCancellation()
             let result = try await NoteIntelligence.summarize(evidence) { done, total in
                 if id == runID { work = .writing(done, total) }
             }
             try Task.checkCancellation()
-            if id == runID { cache.overview = result }
+            if id == runID {
+                cache.overview = result
+                cache.overviewKey = key
+                persist()
+            }
         } catch {
             if !Task.isCancelled, id == runID {
                 aiMessage = "AI 요약을 만들지 못했어요. 페이지 목록에서 인식된 텍스트를 확인할 수 있어요."
             }
         }
+    }
+
+    private func persist() {
+        NoteAnalysisStore.save(NoteAnalysisRecord(pages: cache.pages, overview: cache.overview,
+                                                  overviewKey: cache.overviewKey), for: note.url)
     }
 
     private func sectionLabel(_ pages: [Int]) -> String {

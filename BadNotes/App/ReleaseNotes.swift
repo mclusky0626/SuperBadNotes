@@ -12,6 +12,10 @@ struct AppRelease: Identifiable {
     var id: String { version }
 
     static let history = [
+        AppRelease(version: "1.6.7", changes: [
+            Change(icon: "sparkles.rectangle.stack", title: "AI 노트 분석을 저장해요",
+                   detail: "한 번 만든 요약과 읽은 페이지를 저장해 둬서, 노트가 그대로면 분석 창을 열자마자 바로 보여요. 페이지를 추가하거나 고친 쪽만 다시 읽고, 글자가 바뀌었을 때만 요약을 새로 만들어요.")
+        ]),
         AppRelease(version: "1.6.6", changes: [
             Change(icon: "rectangle.stack", title: "문서 탭",
                    detail: "연 노트들이 위에 탭으로 늘어서요. 탭을 누르면 서재로 나가지 않고 바로 그 노트로 가고, ×로 탭을 닫아요. 앱을 다시 켜도 탭이 남아 있어요.")

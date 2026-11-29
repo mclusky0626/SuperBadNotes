@@ -69,8 +69,8 @@ nonisolated struct NoteEvidence: Sendable {
     var labelled: String { "[\(page + 1)쪽]\n\(text)" }
 }
 
-struct NoteOverview {
-    struct Section: Identifiable {
+nonisolated struct NoteOverview: Codable, Sendable {
+    struct Section: Identifiable, Codable, Sendable {
         let id: Int
         let pages: [Int]
         let title: String
