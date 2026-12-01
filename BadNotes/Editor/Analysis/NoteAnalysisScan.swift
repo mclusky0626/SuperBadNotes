@@ -38,9 +38,8 @@ nonisolated enum NoteAnalysisScan {
     /// reuse: 지문 → 전에 읽은 페이지. 지문이 같은 페이지는 OCR을 다시 안 함
     static func read(_ url: URL, reuse: [String: NoteAnalysisPage] = [:],
                      progress: @Sendable (Int, Int) -> Void) throws -> [NoteAnalysisPage] {
-        let data = try NoteLoader.coordinatedRead(url)
-        guard let pdf = PDFDocument(data: data), pdf.pageCount > 0 else { throw NoteLoader.LoadError.unreadable }
-        guard !pdf.isLocked else { throw NoteLoader.LoadError.locked }
+        let pdf = try NoteLoader.document(url)
+        guard pdf.pageCount > 0 else { throw NoteLoader.LoadError.unreadable }
         let attributes = pdf.documentAttributes
         let cover = PaperSpec.hasCover(attributes)
         let board = PaperSpec.isBoard(attributes)

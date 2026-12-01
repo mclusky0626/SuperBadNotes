@@ -9,10 +9,11 @@
 
 import UIKit
 
-/// 문서 파일 형식. 둘 다 속은 PDF라서 BadNotes에서는 똑같이 열리고 진짜 Liquid Glass로 보임.
-/// 차이는 다른 앱용 모양: PDF는 유리를 비슷한 그림으로 구워 넣고, .badnote는 아무것도 흉내 내지 않음 (BadNotes 전용)
+/// 문서 파일 형식.
+/// - .pdf / .badnote: 속은 PDF 한 파일. PDF는 유리를 비슷한 그림으로 구워 넣고, .badnote는 아무것도 흉내 내지 않음
+/// - .badnotes: 폴더형 패키지 (파일 앱에서는 파일 하나). 페이지마다 따로 저장하고 사진은 원본 파일, AI 분석도 안에 둠
 nonisolated enum NoteFormat: String, Codable, CaseIterable, Identifiable, Sendable {
-    case pdf, badnote
+    case pdf, badnote, badnotes
     var id: String { rawValue }
     var ext: String { rawValue }
 
@@ -20,19 +21,26 @@ nonisolated enum NoteFormat: String, Codable, CaseIterable, Identifiable, Sendab
         switch self {
         case .pdf: "PDF"
         case .badnote: "BadNotes 노트 (.badnote)"
+        case .badnotes: "BadNotes 패키지 (.badnotes)"
         }
     }
 
     var detail: String {
         switch self {
         case .pdf: "파일 앱·미리보기·다른 PDF 앱에서도 열려요. Liquid Glass는 다른 앱에서 비슷한 그림으로 보여요."
-        case .badnote: "Liquid Glass를 흉내 내지 않고 그대로 두는 BadNotes 전용 형식이에요. 다른 앱에 줄 땐 PDF로 내보내기."
+        case .badnote: "속은 PDF 한 파일인 BadNotes 형식이에요. Liquid Glass를 흉내 내지 않고 그대로 둬요. 다른 앱에 줄 땐 PDF로 내보내기."
+        case .badnotes: "새 BadNotes 형식이에요. 바뀐 페이지만 저장해서 빠르고, 한 페이지가 망가져도 다른 페이지는 안전해요. 사진은 원본 그대로 들어가고 AI 분석도 노트 안에 저장돼요. 다른 앱에 줄 땐 PDF로 내보내기."
         }
     }
 
+    /// 파일 하나가 아니라 폴더형 패키지
+    var isPackage: Bool { self == .badnotes }
+    /// BadNotes 전용 형식 (.badnote, .badnotes)
+    var isBadNotes: Bool { self != .pdf }
+
     static let extensions: Set<String> = Set(allCases.map(\.ext))
 
-    static func of(_ url: URL) -> NoteFormat { url.pathExtension.lowercased() == "badnote" ? .badnote : .pdf }
+    static func of(_ url: URL) -> NoteFormat { NoteFormat(rawValue: url.pathExtension.lowercased()) ?? .pdf }
 
     /// 다른 앱용 모양에 유리 흉내를 구워 넣을지
     static func bakesGlass(_ url: URL) -> Bool { of(url) == .pdf }

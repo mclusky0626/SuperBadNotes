@@ -125,6 +125,7 @@ struct NewNotebookSheet: View {
                 Picker("형식", selection: $format) {
                     Text("PDF").tag(NoteFormat.pdf)
                     Text("BadNotes 노트 (.badnote)").tag(NoteFormat.badnote)
+                    Text("BadNotes 패키지 (.badnotes)").tag(NoteFormat.badnotes)
                 }
                 .pickerStyle(.menu)
             }
@@ -342,8 +343,7 @@ struct ChangeCoverSheet: View {
             // 지금 표지와 페이지 크기 (미리보기를 같은 비율로)
             let url = item.url
             let info = await Task.detached(priority: .userInitiated) { () -> (CoverStyle?, CGSize)? in
-                guard let data = try? Data(contentsOf: url), let document = PDFDocument(data: data),
-                      let first = document.page(at: 0) else { return nil }
+                guard let document = try? NoteLoader.document(url), let first = document.page(at: 0) else { return nil }
                 let style = PaperSpec.keywords(document.documentAttributes)
                     .first { $0.hasPrefix(PaperSpec.coverPrefix) }
                     .flatMap { CoverStyle(rawValue: String($0.dropFirst(PaperSpec.coverPrefix.count))) }

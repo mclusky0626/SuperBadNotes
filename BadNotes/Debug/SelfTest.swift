@@ -100,6 +100,7 @@ nonisolated enum SelfTest {
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             try noteAnalysisTests(root: root, results)
+            try await packageTests(root: root, results)
             try await noteCardTests(root: root, results)
             try await webCardTests(root: root, results)
             try engineTests(root: root, results)
@@ -125,6 +126,184 @@ nonisolated enum SelfTest {
         }
         try? FileManager.default.removeItem(at: root)
         print("[SELFTEST] DONE passed=\(results.passed) failed=\(results.failed)")
+    }
+
+    /// .badnotes 폴더형 패키지
+    @MainActor
+    private static func packageTests(root: URL, _ r: Results) async throws {
+        LegacyMigration.skipForTesting()
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent("패키지 점검", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let paper = PaperSpec(template: .grid, tone: .white, size: .a4Portrait)
+        let url = folder.appendingPathComponent("패키지.badnotes")
+        let old = folder.appendingPathComponent("예전.badnote")
+        defer {
+            for note in [url, old] {
+                let key = AppPaths.key(for: note)
+                try? fm.removeItem(at: AppPaths.backups.appendingPathComponent(key))
+                try? fm.removeItem(at: AppPaths.journal.appendingPathComponent(key))
+            }
+        }
+        try NotePackage.create(at: url, pdfData: PaperRenderer.notebookPDF(name: "패키지", cover: .navy, paper: paper))
+        var isDirectory: ObjCBool = false
+        let made = fm.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        let first = try NoteLoader.load(url)
+        r.check("패키지: 새 노트북을 폴더형 .badnotes로 만들고 다시 엶",
+                made && first.pdf.pageCount == 2 && first.drawings.isEmpty && first.problems.isEmpty
+                    && PaperSpec.hasCover(first.pdf.documentAttributes)
+                    && fm.fileExists(atPath: NotePackage.manifestURL(url).path)
+                    && fm.fileExists(atPath: NotePackage.backgroundURL(url).path))
+
+        // 바뀐 페이지만 저장
+        let ink = PKDrawing(strokes: [line(.pen, .black, CGPoint(x: 40, y: 40), CGPoint(x: 200, y: 90), width: 3)])
+        _ = try PDFInkWriter.apply(content: [0: PageContent(drawing: ink, elements: nil)], images: [:], to: url)
+        let ids = try NotePackage.readManifest(url).pages.map(\.id)
+        let coverFile = NotePackage.drawingURL(url, ids[0])
+        let stamp = try coverFile.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 120, height: 60)).image { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 60))
+        }
+        guard let png = picture.pngData(), let image = ElementImages.prepare(png) else {
+            throw TestError(description: "패키지 사진")
+        }
+        var photo = PageElement(kind: .image, x: 40, y: 300, width: 200, height: 100)
+        photo.imageID = image.id
+        var memo = PageElement(kind: .sticky, x: 52, y: 50, width: 190, height: 160)
+        memo.text = "패키지 메모"
+        memo.memoDrawing = PKDrawing(strokes: [line(.monoline, .black, CGPoint(x: 20, y: 50), CGPoint(x: 40, y: 75), width: 4)])
+        _ = try PDFInkWriter.apply(content: [1: PageContent(drawing: ink, elements: [memo, photo])],
+                                   images: [image.id: image.data], to: url)
+        let asset = NotePackage.assetURL(url, image.id)
+        let loaded = try NoteLoader.load(url)
+        let stampAfter = try coverFile.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        r.check("패키지: 다른 페이지 파일은 건드리지 않음",
+                stampAfter == stamp
+                    && fm.fileExists(atPath: NotePackage.elementsURL(url, ids[1]).path))
+        r.check("패키지: 필기·메모지 필기·사진 원본을 그대로 다시 읽음",
+                loaded.problems.isEmpty && loaded.drawings[0]?.strokes.count == 1 && loaded.drawings[1]?.strokes.count == 1
+                    && loaded.elements[1]?.count == 2 && loaded.elements[1]?.first?.memoDrawing?.strokes.count == 1
+                    && loaded.images[image.id] == image.data && (try? Data(contentsOf: asset)) == image.data)
+
+        // 페이지를 붙이면서 그 쪽 필기도 한 번에
+        _ = try PDFInkWriter.apply(content: [2: PageContent(drawing: ink, elements: nil)], images: [:],
+                                   appending: [PaperRenderer.pagePDF(paper)], to: url)
+        let grown = try NoteLoader.load(url)
+        let grownManifest = try NotePackage.readManifest(url)
+        r.check("패키지: 페이지를 붙여도 다른 쪽 필기·요소가 그대로",
+                grown.pdf.pageCount == 3 && grown.drawings[2]?.strokes.count == 1 && grown.drawings[0]?.strokes.count == 1
+                    && grown.elements[1]?.count == 2 && grownManifest.pages.count == 3)
+
+        // 안 쓰는 사진 정리
+        _ = try PDFInkWriter.apply(content: [1: PageContent(drawing: nil, elements: [memo])], images: [:],
+                                   liveImages: [], to: url)
+        let pruned = try NoteLoader.load(url)
+        r.check("패키지: 지운 사진 파일은 정리", !fm.fileExists(atPath: asset.path) && pruned.elements[1]?.count == 1)
+
+        // 다른 곳에서는 PDF 한 권처럼
+        let composed = try NoteLoader.document(url)
+        let composedInk = (0..<composed.pageCount).map { InkPayload.read(from: composed.page(at: $0)!).drawing.strokes.count }
+        let scanned = try NoteAnalysisScan.read(url) { _, _ in }
+        NoteAnalysisStore.save(NoteAnalysisRecord(pages: scanned), for: url)
+        r.check("패키지: 서재 표지·AI 분석이 필기와 메모지 글을 읽고, 분석은 노트 안에 저장",
+                composedInk == [1, 1, 1] && scanned.count == 3 && scanned[1].text.contains("패키지 메모")
+                    && NoteAnalysisStore.url(for: url).path.hasPrefix(url.path)
+                    && NoteAnalysisStore.load(for: url)?.pages.count == 3, composedInk.description)
+
+        // 다른 앱용 PDF
+        let exported = folder.appendingPathComponent("내보내기.pdf")
+        try NoteExport.writePDF(from: url, to: exported)
+        let pdfBack = try NoteLoader.load(exported)
+        r.check("패키지: PDF로 내보내도 필기·요소가 그대로",
+                pdfBack.pdf.pageCount == 3 && pdfBack.drawings.values.map(\.strokes.count).reduce(0, +) == 3
+                    && pdfBack.elements[1]?.count == 1)
+        try? fm.removeItem(at: exported)
+
+        // zip으로 공유 → 받아서 풀기
+        let shared = try FileSharing.prepare(url, asPDF: false)
+        defer { try? fm.removeItem(at: shared.directory) }
+        let inbox = root.appendingPathComponent("받은 노트", isDirectory: true)
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let received = try NotePackage.unarchive(shared.url, into: inbox) {
+            inbox.appendingPathComponent($0).appendingPathExtension(NotePackage.ext)
+        }
+        let receivedNote = try NoteLoader.load(received)
+        r.check("패키지: zip으로 공유하고 다시 풀어도 같은 노트",
+                shared.url.lastPathComponent == "패키지.badnotes.zip" && received.lastPathComponent == "패키지.badnotes"
+                    && receivedNote.pdf.pageCount == 3 && receivedNote.drawings.count == 3
+                    && receivedNote.elements[1]?.first?.memoDrawing?.strokes.count == 1, received.lastPathComponent)
+        try? fm.removeItem(at: inbox)
+
+        // 이상한 zip은 거부
+        let evil = storedZip([("../밖.txt", Data("x".utf8))])
+        let escaped: Bool
+        do { try ZipReader.extract(evil, to: inbox); escaped = true } catch { escaped = false }
+        let good = storedZip([("안/글.txt", Data("안녕".utf8))])
+        try ZipReader.extract(good, to: inbox)
+        r.check("패키지: zip 풀기는 폴더 밖 경로를 거부",
+                !escaped && (try? String(contentsOf: inbox.appendingPathComponent("안/글.txt"), encoding: .utf8)) == "안녕")
+        try? fm.removeItem(at: inbox)
+
+        // 표지 바꾸기: 표지 위 필기는 같은 페이지를 따라감
+        let inserted = try PDFInkWriter.replaceCover(of: url, with: CoverStyle.allCases.last!, title: "패키지")
+        let recovered = try NoteLoader.load(url)
+        r.check("패키지: 표지를 바꿔도 필기 자리가 그대로",
+                !inserted && recovered.pdf.pageCount == 3 && recovered.drawings[0]?.strokes.count == 1
+                    && recovered.elements[1]?.count == 1)
+
+        // 편집기에서 쓰고, 페이지 추가하고, 저장
+        let document = try await NoteDocument.open(url)
+        document.update(PKDrawing(strokes: ink.strokes + ink.strokes), page: 0)
+        if let added = document.appendPage() { document.update(ink, page: added) }
+        await document.flush(reason: "점검")
+        let reopened = try NoteLoader.load(url)
+        r.check("패키지: 편집기에서 쓰고 페이지를 더해도 저장됨",
+                !document.hasUnsavedChanges && reopened.pdf.pageCount == 4 && reopened.drawings[0]?.strokes.count == 2
+                    && reopened.drawings[3]?.strokes.count == 1 && reopened.problems.isEmpty)
+
+        // 페이지를 붙이다 멈춘 상태(목록이 바탕보다 짧음)도 열림
+        var manifest = try NotePackage.readManifest(url)
+        manifest.pages.removeLast()
+        try JSONEncoder().encode(manifest).write(to: NotePackage.manifestURL(url))
+        let partial = try NoteLoader.load(url)
+        _ = try PDFInkWriter.apply(content: [3: PageContent(drawing: ink, elements: nil)], images: [:], to: url)
+        let resumed = try NoteLoader.load(url)
+        r.check("패키지: 저장이 중간에 멈춰도 열리고 다시 저장됨",
+                partial.pdf.pageCount == 4 && resumed.drawings[3]?.strokes.count == 1)
+
+        // 서재에서는 폴더가 아니라 노트
+        r.check("패키지: 서재에 폴더가 아니라 노트로 보임",
+                LibraryStore.scan(folder).contains { $0.url.lastPathComponent == "패키지.badnotes" && !$0.isFolder })
+
+        // 예전 .badnote → 새 형식 사본
+        try PaperRenderer.notebookPDF(name: "예전", cover: nil, paper: paper).write(to: old)
+        _ = try PDFInkWriter.apply(content: [0: PageContent(drawing: ink, elements: [photo])],
+                                   images: [image.id: image.data], to: old)
+        let converted = folder.appendingPathComponent("예전.badnotes")
+        try NotePackage.create(at: converted, from: NoteLoader.load(old))
+        let convertedNote = try NoteLoader.load(converted)
+        r.check("패키지: 예전 .badnote를 새 형식 사본으로 바꿔도 내용이 그대로",
+                convertedNote.drawings[0]?.strokes.count == 1 && convertedNote.elements[0]?.count == 1
+                    && convertedNote.images[image.id] == image.data && fm.fileExists(atPath: old.path))
+    }
+
+    /// 압축하지 않은(stored) zip을 직접 만듦 (zip 리더 점검용)
+    private static func storedZip(_ entries: [(String, Data)]) -> Data {
+        func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xff), UInt8(v >> 8 & 0xff)] }
+        func le32(_ v: Int) -> [UInt8] { le16(v & 0xffff) + le16(v >> 16 & 0xffff) }
+        var body: [UInt8] = [], central: [UInt8] = []
+        for (name, data) in entries {
+            let nameBytes = Array(name.utf8), offset = body.count
+            body += le32(0x0403_4b50) + le16(20) + le16(0x800) + le16(0) + le16(0) + le16(0) + le32(0)
+                + le32(data.count) + le32(data.count) + le16(nameBytes.count) + le16(0) + nameBytes + Array(data)
+            central += le32(0x0201_4b50) + le16(20) + le16(20) + le16(0x800) + le16(0) + le16(0) + le16(0) + le32(0)
+                + le32(data.count) + le32(data.count) + le16(nameBytes.count) + le16(0) + le16(0) + le16(0) + le16(0)
+                + le32(0) + le32(offset) + nameBytes
+        }
+        let end = le32(0x0605_4b50) + le16(0) + le16(0) + le16(entries.count) + le16(entries.count)
+            + le32(central.count) + le32(body.count) + le16(0)
+        return Data(body + central + end)
     }
 
     private static func noteAnalysisTests(root: URL, _ r: Results) throws {

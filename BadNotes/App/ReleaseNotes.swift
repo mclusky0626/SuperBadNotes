@@ -12,6 +12,14 @@ struct AppRelease: Identifiable {
     var id: String { version }
 
     static let history = [
+        AppRelease(version: "1.7.0", changes: [
+            Change(icon: "shippingbox", title: "새 노트 형식 .badnotes",
+                   detail: "노트북을 만들 때 ‘BadNotes 패키지 (.badnotes)’를 고를 수 있어요. 바뀐 페이지만 저장해서 빠르고, 한 페이지가 망가져도 다른 페이지는 안전해요. 사진은 원본 그대로 들어가고 AI 분석도 노트 안에 저장돼요. 파일 앱에서는 파일 하나로 보여요."),
+            Change(icon: "doc.on.doc", title: "예전 노트는 그대로",
+                   detail: "지금까지의 .pdf·.badnote 노트는 그대로 쓰여요. 원하면 노트 메뉴의 ‘새 형식(.badnotes) 사본 만들기’로 옮겨 볼 수 있어요. 원본은 남아요."),
+            Change(icon: "square.and.arrow.up", title: "패키지 공유와 가져오기",
+                   detail: "‘BadNotes 원본으로 공유’를 누르면 .badnotes.zip으로 묶여요. 다른 기기의 BadNotes에서 가져오기로 고르면 다시 노트로 풀려요. 다른 앱에 줄 땐 PDF로 공유하면 돼요.")
+        ]),
         AppRelease(version: "1.6.7.1", changes: [
             Change(icon: "menubar.rectangle", title: "도구 설정이 노트 위에 떠요",
                    detail: "필기 도구를 누르면 나오는 설정 줄이 노트를 아래로 밀지 않고 노트 위에 겹쳐서 떠요.")

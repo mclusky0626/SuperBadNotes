@@ -334,6 +334,8 @@ final class NoteDocument {
         let boardSize = pendingBoardSize
         let url = url
         let needsBackup = !backedUpThisSession
+        // .badnotes: 노트 전체에서 쓰는 사진 (안 쓰는 사진 파일 정리용)
+        let liveImages = NotePackage.isPackage(url) ? Set(elementsByPage.values.joined().compactMap(\.imageID)) : nil
 
         let result = await Task.detached(priority: .utility) { () -> Result<PDFInkWriter.Report, Error> in
             if needsBackup {
@@ -345,7 +347,8 @@ final class NoteDocument {
             }
             return Result {
                 try PDFInkWriter.apply(content: pages, images: images, appending: appends,
-                                       pageSizes: boardSize.map { [0: $0] } ?? [:], boardPlaces: places, to: url)
+                                       pageSizes: boardSize.map { [0: $0] } ?? [:], boardPlaces: places,
+                                       liveImages: liveImages, to: url)
             }
         }.value
         isSaving = false
@@ -364,7 +367,7 @@ final class NoteDocument {
                 journalQueue.async { journal.remove(page: page) }
             }
             let size = ByteCountFormatter.string(fromByteCount: Int64(report.bytes), countStyle: .file)
-            Log.info("PDF 저장: \(report.pages)쪽 반영, \(size), \(String(format: "%.2f", report.seconds))초")
+            Log.info("\(NotePackage.isPackage(url) ? "노트" : "PDF") 저장: \(report.pages)쪽 반영, \(size), \(String(format: "%.2f", report.seconds))초")
             if !hasUnsavedChanges {
                 dirtySince = nil
                 saveState = .saved(Date())

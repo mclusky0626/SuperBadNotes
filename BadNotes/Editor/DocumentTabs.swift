@@ -74,7 +74,7 @@ struct DocumentTabStrip: View {
     private func tab(_ url: URL) -> some View {
         let selected = url.standardizedFileURL == current.standardizedFileURL
         return HStack(spacing: 6) {
-            Image(systemName: NoteFormat.of(url) == .badnote ? "doc.richtext" : "book.closed")
+            Image(systemName: NoteFormat.of(url).isBadNotes ? "doc.richtext" : "book.closed")
                 .font(.system(size: 11, weight: .semibold))
             Text(url.deletingPathExtension().lastPathComponent)
                 .font(.subheadline.weight(selected ? .semibold : .regular))

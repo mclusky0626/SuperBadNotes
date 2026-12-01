@@ -103,7 +103,8 @@ final class LibraryStore {
         return urls.compactMap { url in
             let values = try? url.resourceValues(forKeys: Set(keys))
             let modified = values?.contentModificationDate ?? .distantPast
-            if values?.isDirectory == true {
+            // .badnotes는 폴더지만 노트 한 권
+            if values?.isDirectory == true, !NotePackage.isPackage(url) {
                 guard url.pathExtension != "notes" else { return nil }
                 let children = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey],
                                                              options: [.skipsHiddenFiles])) ?? []
@@ -183,7 +184,8 @@ final class LibraryStore {
                         in folder: URL) throws -> URL {
         let title = cleaned(name, fallback: "이름 없는 노트북")
         let url = uniqueURL(base: title, ext: format.ext, in: folder)
-        try PaperRenderer.notebookPDF(name: title, cover: cover, paper: paper).write(to: url, options: .atomic)
+        let data = PaperRenderer.notebookPDF(name: title, cover: cover, paper: paper)
+        if format.isPackage { try NotePackage.create(at: url, pdfData: data) } else { try data.write(to: url, options: .atomic) }
         Log.info("노트북 만듦: \(url.lastPathComponent) (\(paper.template.title), \(paper.tone.title))")
         changed()
         return url
@@ -192,37 +194,49 @@ final class LibraryStore {
     func createWhiteboard(name: String, format: NoteFormat = .pdf, in folder: URL) throws -> URL {
         let title = cleaned(name, fallback: "화이트보드")
         let url = uniqueURL(base: title, ext: format.ext, in: folder)
-        try PaperRenderer.boardPDF(name: title).write(to: url, options: .atomic)
+        let data = PaperRenderer.boardPDF(name: title)
+        if format.isPackage { try NotePackage.create(at: url, pdfData: data) } else { try data.write(to: url, options: .atomic) }
         Log.info("화이트보드 만듦: \(url.lastPathComponent)")
         changed()
         return url
     }
 
-    /// .badnote → 다른 앱에서도 열리는 PDF 사본 (유리는 비슷한 그림으로 구워 넣음). 원본은 그대로
+    /// .badnote·.badnotes → 다른 앱에서도 열리는 PDF 사본 (유리는 비슷한 그림으로 구워 넣음). 원본은 그대로
     func exportPDF(_ item: LibraryItem) throws -> URL {
         let target = uniqueURL(base: item.name, ext: "pdf", in: item.url.deletingLastPathComponent())
-        try FileManager.default.copyItem(at: item.url, to: target)
-        let loaded = try NoteLoader.load(item.url)
-        var pages: [Int: PageContent] = [:]
-        for index in Set(loaded.drawings.keys).union(loaded.elements.keys) {
-            pages[index] = PageContent(drawing: loaded.drawings[index] ?? PKDrawing(), elements: loaded.elements[index] ?? [])
-        }
-        if !pages.isEmpty {
-            _ = try PDFInkWriter.apply(content: pages, images: loaded.images, to: target)
-        }
+        try NoteExport.writePDF(from: item.url, to: target)
         Log.info("PDF로 내보냄: \(target.lastPathComponent)")
         changed()
         return target
     }
 
-    /// 파일 앱에서 고른 PDF를 지금 폴더로 복사. 이미 서재 안에 있는 파일이면 그대로 씀
-    func importPDF(_ source: URL, into folder: URL) throws -> URL {
+    /// .pdf·.badnote → 새 형식(.badnotes) 사본. 원본은 그대로
+    func convertToPackage(_ item: LibraryItem) throws -> URL {
+        let loaded = try NoteLoader.load(item.url)
+        guard loaded.problems.isEmpty else {
+            throw NoteExport.ExportError.unreadableInk(loaded.problems[0])
+        }
+        let target = uniqueURL(base: item.name, ext: NotePackage.ext, in: item.url.deletingLastPathComponent())
+        try NotePackage.create(at: target, from: loaded)
+        Log.info("BadNotes 패키지로 바꾼 사본: \(target.lastPathComponent)")
+        changed()
+        return target
+    }
+
+    /// 파일 앱에서 고른 노트(PDF·.badnote·.badnotes·공유받은 .badnotes zip)를 지금 폴더로 복사.
+    /// 이미 서재 안에 있는 파일이면 그대로 씀
+    func importNote(_ source: URL, into folder: URL) throws -> URL {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         if AppPaths.isInsideDocuments(source) { return source }
-        let url = uniqueURL(base: source.deletingPathExtension().lastPathComponent, ext: "pdf", in: folder)
-        try FileManager.default.copyItem(at: source, to: url)
-        Log.info("PDF 가져옴: \(url.lastPathComponent)")
+        let url: URL
+        if source.pathExtension.lowercased() == "zip" {
+            url = try NotePackage.unarchive(source, into: folder) { uniqueURL(base: $0, ext: NotePackage.ext, in: folder) }
+        } else {
+            url = uniqueURL(base: source.deletingPathExtension().lastPathComponent, ext: NoteFormat.of(source).ext, in: folder)
+            try FileManager.default.copyItem(at: source, to: url)
+        }
+        Log.info("노트 가져옴: \(url.lastPathComponent)")
         changed()
         return url
     }

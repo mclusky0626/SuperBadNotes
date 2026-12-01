@@ -77,6 +77,17 @@ struct ContentView: View {
             }
         }
         .task { await startup() }
+        // 파일 앱에서 BadNotes 노트를 누르면: 서재 안이면 그대로 열고, 밖이면 서재로 가져와서 엶
+        .onOpenURL { url in
+            Task {
+                do {
+                    let local = try LibraryStore.shared.importNote(url, into: LibraryStore.shared.root)
+                    await openNote(local)
+                } catch {
+                    log.error("파일 열기 실패: \(url.lastPathComponent) — \(error.localizedDescription)")
+                }
+            }
+        }
     }
 
     @ViewBuilder

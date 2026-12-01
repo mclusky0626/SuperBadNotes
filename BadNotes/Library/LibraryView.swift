@@ -132,7 +132,7 @@ struct LibraryFolderView: View {
                 act("옮기기") { _ = try library.move(item, to: destination) }
             }
         }
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.pdf], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: NoteTypes.importable, allowsMultipleSelection: true) { result in
             importPDFs(result)
         }
         .alert("새 폴더", isPresented: $showNewFolder) {
@@ -177,6 +177,7 @@ struct LibraryFolderView: View {
                                   onMove: { moving = item },
                                   onCover: { recovering = item },
                                   onExport: { act("PDF로 내보내기") { _ = try library.exportPDF(item) } },
+                                  onConvert: { act("BadNotes 패키지로 바꾸기") { _ = try library.convertToPackage(item) } },
                                   onShare: { format in share(item, asPDF: format == .pdf) },
                                   onDelete: { deleting = item })
         if item.isFolder {
@@ -204,7 +205,7 @@ struct LibraryFolderView: View {
                 .draggable(item.url) {
                     // 끄는 동안 보이는 작은 표지
                     VStack(spacing: 6) {
-                        Image(systemName: NoteFormat.of(item.url) == .badnote ? "doc.richtext" : "book.closed.fill")
+                        Image(systemName: NoteFormat.of(item.url).isBadNotes ? "doc.richtext" : "book.closed.fill")
                             .font(.system(size: 34))
                             .foregroundStyle(themes.accent)
                         Text(item.name).font(.caption.weight(.semibold)).lineLimit(1)
@@ -350,7 +351,7 @@ struct LibraryFolderView: View {
         case .success(let urls):
             var imported: [URL] = []
             for url in urls {
-                act("PDF 불러오기") { imported.append(try library.importPDF(url, into: folder)) }
+                act("노트 가져오기") { imported.append(try library.importNote(url, into: folder)) }
             }
             // 하나만 골랐으면 바로 엶
             if imported.count == 1, let only = imported.first { onOpen(only) }
@@ -370,6 +371,7 @@ struct LibraryCard: View {
     let onMove: () -> Void
     let onCover: () -> Void
     let onExport: () -> Void
+    let onConvert: () -> Void
     let onShare: (NoteFormat) -> Void
     let onDelete: () -> Void
 
@@ -415,7 +417,7 @@ struct LibraryCard: View {
                 .accessibilityLabel("더 보기")
             }
             Text(item.isFolder ? "\(item.childCount)개 항목"
-                 : item.modified.libraryLabel + (NoteFormat.of(item.url) == .badnote ? " · BadNotes 노트" : ""))
+                 : item.modified.libraryLabel + formatLabel)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -431,6 +433,14 @@ struct LibraryCard: View {
         }
     }
 
+    private var formatLabel: String {
+        switch NoteFormat.of(item.url) {
+        case .pdf: ""
+        case .badnote: " · BadNotes 노트"
+        case .badnotes: " · BadNotes 패키지"
+        }
+    }
+
     @ViewBuilder
     private var menuItems: some View {
         if !item.isFolder {
@@ -441,13 +451,16 @@ struct LibraryCard: View {
         if !item.isFolder {
             Menu("공유", systemImage: "square.and.arrow.up") {
                 Button("PDF로 공유") { onShare(.pdf) }
-                if NoteFormat.of(item.url) == .badnote {
-                    Button("BadNotes 원본으로 공유") { onShare(.badnote) }
+                if NoteFormat.of(item.url).isBadNotes {
+                    Button("BadNotes 원본으로 공유") { onShare(NoteFormat.of(item.url)) }
                 }
             }
             Button("표지 바꾸기", systemImage: "book.closed", action: onCover)
-            if NoteFormat.of(item.url) == .badnote {
+            if NoteFormat.of(item.url).isBadNotes {
                 Button("PDF로 내보내기", systemImage: "square.and.arrow.up", action: onExport)
+            }
+            if !NoteFormat.of(item.url).isPackage {
+                Button("새 형식(.badnotes) 사본 만들기", systemImage: "shippingbox", action: onConvert)
             }
         }
         Divider()

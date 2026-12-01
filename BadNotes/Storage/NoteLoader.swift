@@ -42,6 +42,7 @@ nonisolated enum NoteLoader {
     }
 
     static func load(_ url: URL) throws -> LoadedNote {
+        if NotePackage.isPackage(url) { return try NotePackage.load(url) }
         let data = try coordinatedRead(url)
         guard let pdf = PDFDocument(data: data) else { throw LoadError.unreadable }
         if pdf.isLocked { throw LoadError.locked }
@@ -71,6 +72,15 @@ nonisolated enum NoteLoader {
             problems += (read.problems + placed.problems).map { "\(index + 1)쪽: \($0)" }
         }
         return LoadedNote(pdf: pdf, drawings: drawings, elements: elements, images: images, problems: problems)
+    }
+
+    /// PDF 한 권처럼 읽기 (서재 표지, 노트 카드, AI 분석).
+    /// PDF·.badnote는 파일 그대로, .badnotes는 필기·요소를 주석으로 붙인 문서를 메모리에서 만듦
+    static func document(_ url: URL, bakeGlass: Bool = false) throws -> PDFDocument {
+        if NotePackage.isPackage(url) { return try NotePackage.compose(NotePackage.load(url), bakeGlass: bakeGlass) }
+        guard let pdf = PDFDocument(data: try coordinatedRead(url)) else { throw LoadError.unreadable }
+        if pdf.isLocked { throw LoadError.locked }
+        return pdf
     }
 
     /// 파일 앱 등 다른 프로세스와 겹치지 않게 조율해서 읽음.

@@ -16,8 +16,10 @@ nonisolated enum NoteAnalysisStore {
 
     static var folder: URL { AppPaths.support.appendingPathComponent("Analysis", isDirectory: true) }
 
+    /// .badnotes는 노트 안에 (이름을 바꾸거나 옮겨도, 공유해도 따라감)
     static func url(for note: URL) -> URL {
-        folder.appendingPathComponent(AppPaths.key(for: note) + ".json")
+        if NotePackage.isPackage(note) { return NotePackage.cacheURL(note).appendingPathComponent("analysis.json") }
+        return folder.appendingPathComponent(AppPaths.key(for: note) + ".json")
     }
 
     static func load(for note: URL) -> NoteAnalysisRecord? {
@@ -29,8 +31,13 @@ nonisolated enum NoteAnalysisStore {
 
     static func save(_ record: NoteAnalysisRecord, for note: URL) {
         do {
-            try AppPaths.ensure(folder, excludeFromBackup: true)
-            try JSONEncoder().encode(record).write(to: url(for: note), options: .atomic)
+            let file = url(for: note)
+            if NotePackage.isPackage(note) {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            } else {
+                try AppPaths.ensure(folder, excludeFromBackup: true)
+            }
+            try JSONEncoder().encode(record).write(to: file, options: .atomic)
         } catch {
             Log.warn("AI 분석 결과 저장 실패: \(error.localizedDescription)")
         }

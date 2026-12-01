@@ -54,7 +54,13 @@ nonisolated enum PDFInkWriter {
     /// `images`: 요소가 쓰는 사진 원본. `appending`: 맨 뒤에 붙일 페이지들 (한 장짜리 PDF 데이터).
     /// 페이지를 먼저 붙여서 새 페이지 내용도 같이 저장됨
     static func apply(content pages: [Int: PageContent], images: [String: Data], appending newPages: [Data] = [],
-                      pageSizes: [Int: CGSize] = [:], boardPlaces: [BoardPlace]? = nil, to url: URL) throws -> Report {
+                      pageSizes: [Int: CGSize] = [:], boardPlaces: [BoardPlace]? = nil,
+                      liveImages: Set<String>? = nil, to url: URL) throws -> Report {
+        // .badnotes는 페이지마다 따로 저장 (NotePackage)
+        if NotePackage.isPackage(url) {
+            return try NotePackage.apply(content: pages, images: images, appending: newPages, pageSizes: pageSizes,
+                                         boardPlaces: boardPlaces, liveImages: liveImages, to: url)
+        }
         let start = Date()
         let data = try NoteLoader.coordinatedRead(url)
         guard let document = PDFDocument(data: data) else { throw WriteError.unreadable }
@@ -137,6 +143,7 @@ nonisolated enum PDFInkWriter {
     /// 돌려주는 값: 표지를 새로 넣었으면 true (페이지 번호가 하나씩 밀림)
     @discardableResult
     static func replaceCover(of url: URL, with cover: CoverStyle, title: String) throws -> Bool {
+        if NotePackage.isPackage(url) { return try NotePackage.replaceCover(of: url, with: cover, title: title) }
         try? BackupStore.snapshot(url, reason: "cover")
         let data = try NoteLoader.coordinatedRead(url)
         guard let document = PDFDocument(data: data), let first = document.page(at: 0) else { throw WriteError.unreadable }
@@ -320,7 +327,9 @@ nonisolated enum BackupStore {
         try AppPaths.ensure(AppPaths.backups, excludeFromBackup: true)
         let dir = try AppPaths.ensure(AppPaths.backups.appendingPathComponent(AppPaths.key(for: url),
                                                                               isDirectory: true))
-        let dest = dir.appendingPathComponent("\(AppPaths.timestamp())-\(reason).pdf")
+        // .badnotes는 폴더째 복제 (APFS clone이라 바로 끝남)
+        let ext = NotePackage.isPackage(url) ? NotePackage.ext : "pdf"
+        let dest = dir.appendingPathComponent("\(AppPaths.timestamp())-\(reason).\(ext)")
 
         var coordinationError: NSError?
         var failure: Error?
@@ -337,7 +346,7 @@ nonisolated enum BackupStore {
 
     static func prune(_ dir: URL) {
         let files = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.pathExtension == "pdf" && !$0.lastPathComponent.contains(permanentTag) }
+            .filter { ["pdf", NotePackage.ext].contains($0.pathExtension) && !$0.lastPathComponent.contains(permanentTag) }
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
         for old in files.dropFirst(keep) {
             try? FileManager.default.removeItem(at: old)

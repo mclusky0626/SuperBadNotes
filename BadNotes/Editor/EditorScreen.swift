@@ -109,7 +109,7 @@ struct EditorScreen: View {
                         onCloseTab(url)
                     })
                 }
-                EditorChrome(tools: tools, bridge: bridge, mode: settings.editMode, isBoard: note.isBoard, isBadNote: NoteFormat.of(note.url) == .badnote,
+                EditorChrome(tools: tools, bridge: bridge, mode: settings.editMode, isBoard: note.isBoard, isBadNote: NoteFormat.of(note.url).isBadNotes,
                              unreadErrors: log.unreadErrors,
                              onClose: onClose, onAddPage: addPage, onShare: share,
                              onAnalyze: { bridge.finishEditing(); showAnalysis = true },

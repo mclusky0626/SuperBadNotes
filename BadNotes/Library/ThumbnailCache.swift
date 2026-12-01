@@ -31,9 +31,17 @@ actor ThumbnailCache {
             return image
         }
 
-        // 확장자가 .badnote여도 속은 PDF라서 데이터로 엶
-        guard let data = try? Data(contentsOf: url, options: .alwaysMapped), let document = PDFDocument(data: data),
-              let page = document.page(at: 0) else { return nil }
+        // .badnotes는 노트 안 cache 폴더에도 둠 (노트를 옮겨도 따라감)
+        let packaged = NotePackage.isPackage(url)
+            ? NotePackage.cacheURL(url).appendingPathComponent("thumbnail-\(Int(maxPixel))-\(Int(modified.timeIntervalSince1970)).png")
+            : nil
+        if let packaged, let data = try? Data(contentsOf: packaged), let image = UIImage(data: data) {
+            remember(image, key)
+            return image
+        }
+
+        // .badnote도 속은 PDF. .badnotes는 필기를 붙인 문서를 메모리에서 만듦
+        guard let document = try? NoteLoader.document(url), let page = document.page(at: 0) else { return nil }
         let board = PaperSpec.isBoard(document.documentAttributes)
         guard let image = board ? Self.renderBoard(page, maxPixel: maxPixel) : Self.render(page, maxPixel: maxPixel) else {
             return nil
@@ -41,6 +49,16 @@ actor ThumbnailCache {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // 손실 없는 PNG (JPEG는 글자·선 둘레가 뭉개짐)
         try? image.pngData()?.write(to: file, options: .atomic)
+        if let packaged, let png = image.pngData() {
+            let cache = packaged.deletingLastPathComponent()
+            // 예전 표지 그림은 지움
+            for old in (try? FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)) ?? []
+            where old.lastPathComponent.hasPrefix("thumbnail-") {
+                try? FileManager.default.removeItem(at: old)
+            }
+            try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+            try? png.write(to: packaged, options: .atomic)
+        }
         remember(image, key)
         return image
     }

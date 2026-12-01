@@ -150,9 +150,7 @@ nonisolated struct NoteCardPreview: @unchecked Sendable {
     }
 
     static func load(_ url: URL, index: Int) -> Self {
-        guard let data = try? NoteLoader.coordinatedRead(url),
-              let pdf = PDFDocument(data: data), !pdf.isLocked,
-              let page = pdf.page(at: index) else { return Self() }
+        guard let pdf = try? NoteLoader.document(url), let page = pdf.page(at: index) else { return Self() }
         let size = PageGeometry(page: page).canvasSize
         guard size.width > 0, size.height > 0 else { return Self() }
         if NoteFormat.of(url) == .pdf {
