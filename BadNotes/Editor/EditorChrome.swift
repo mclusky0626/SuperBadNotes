@@ -42,14 +42,16 @@ struct EditorChrome: View {
     }
 
     var body: some View {
-        VStack(spacing: 4) {
-            // 굿노트처럼 위 한 줄에 자주 쓰는 것을 다 꺼내 둠. 좁으면 덜 쓰는 것을 묶고, 그래도 좁으면 옆으로 밀기
-            ViewThatFits(in: .horizontal) {
-                topBar(compact: false)
-                topBar(compact: true)
-                ScrollView(.horizontal, showsIndicators: false) { topBar(compact: true).fixedSize() }
-            }
-            // 도구 설정 줄은 자리를 늘 비워 둠: 도구를 바꿀 때 막대 높이가 달라져 노트가 밀리지 않게
+        // 굿노트처럼 위 한 줄에 자주 쓰는 것을 다 꺼내 둠. 좁으면 덜 쓰는 것을 묶고, 그래도 좁으면 옆으로 밀기
+        ViewThatFits(in: .horizontal) {
+            topBar(compact: false)
+            topBar(compact: true)
+            ScrollView(.horizontal, showsIndicators: false) { topBar(compact: true).fixedSize() }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        // 도구 설정 줄은 막대 아래에 노트 위로 떠 있음: 막대 높이에 안 들어가서 노트를 밀지 않음
+        .overlay(alignment: .bottom) {
             ZStack {
                 if showsOptions {
                     ViewThatFits(in: .horizontal) {
@@ -62,9 +64,9 @@ struct EditorChrome: View {
             }
             .frame(height: 44)
             .frame(maxWidth: .infinity)
+            .padding(.horizontal, 6)
+            .alignmentGuide(.bottom) { $0[.top] - 2 }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
         .animation(spring, value: optionsID)
         .animation(spring, value: showsOptions)
     }

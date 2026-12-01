@@ -12,6 +12,10 @@ struct AppRelease: Identifiable {
     var id: String { version }
 
     static let history = [
+        AppRelease(version: "1.6.7.1", changes: [
+            Change(icon: "menubar.rectangle", title: "도구 설정이 노트 위에 떠요",
+                   detail: "필기 도구를 누르면 나오는 설정 줄이 노트를 아래로 밀지 않고 노트 위에 겹쳐서 떠요.")
+        ]),
         AppRelease(version: "1.6.7", changes: [
             Change(icon: "sparkles.rectangle.stack", title: "AI 노트 분석을 저장해요",
                    detail: "한 번 만든 요약과 읽은 페이지를 저장해 둬서, 노트가 그대로면 분석 창을 열자마자 바로 보여요. 페이지를 추가하거나 고친 쪽만 다시 읽고, 글자가 바뀌었을 때만 요약을 새로 만들어요.")
